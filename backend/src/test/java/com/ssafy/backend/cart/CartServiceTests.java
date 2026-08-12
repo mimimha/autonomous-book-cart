@@ -31,7 +31,7 @@ class CartServiceTests {
 
 	@BeforeEach
 	void setUp() {
-		service = new CartService(repository);
+		service = new CartService(repository, 2L);
 	}
 
 	@Test
