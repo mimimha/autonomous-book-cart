@@ -27,8 +27,8 @@
     q                 종료
 
 주의:
-- **2026-08-12 평면도 교체로 meters 모드는 캘리브레이션 전까지 쓸 수 없다** (DB 아핀 NULL).
-  당분간 `--unit pixels`로만 쓰고, 재캘리브레이션 후 아래 AFFINE 상수도 새 값으로 바꿀 것.
+- 발행 좌표계는 BE의 아핀 캘리브레이션과 같아야 한다 — 아래 AFFINE 상수는
+  library-map-affine-calibrated.sql(2026-08-12 실측 4점)과 동일값이다.
 - 실물 Jetson의 위치 발행이 살아 있으면 같은 토픽에 이중 발행돼 마커가 널뛴다 —
   이 도구를 쓸 때는 EM 쪽 위치 브릿지를 꺼달라고 할 것.
 """
@@ -51,12 +51,11 @@ PUBLISH_HZ = 2.0
 CORRIDOR_Y_PX = 90.0
 HEARTBEAT_INTERVAL_S = 5.0
 
-# world(SLAM m) -> 평면도 픽셀 아핀.
-# ⚠️ 2026-08-12 평면도 교체로 기존 계수는 무효다 (DB에서도 NULL로 비웠다).
-#    meters 모드로 쓰려면 scripts/calibrate_map_transform.py 3점 캘리브레이션 후
-#    나온 UPDATE SQL 값을 여기에도 넣을 것. 그때까지는 --unit pixels 로만 사용한다.
-AFFINE_A = ((-20.317241, 144.564682), (108.029244, 15.182520))
-AFFINE_T = (917.881, 175.555)
+# world(SLAM m) -> 평면도 픽셀 아핀 (2026-08-12 서가 블록 네 모서리 실측 4점 캘리브레이션).
+# library-map-affine-calibrated.sql과 같은 값이어야 한다 — 평면도를 다시 교체하거나
+# SLAM 지도를 다시 뜨면 둘 다 무효이니 calibrate_map_transform.py로 재산출할 것.
+AFFINE_A = ((165.752827190, 80.816259868), (82.910793588, -177.475944698))
+AFFINE_T = (848.928930716, 512.551048234)
 
 # 평면도 픽셀 웨이포인트 (frontend zones.ts 실측값 기준)
 WAYPOINTS: dict[str, tuple[float, float]] = {
