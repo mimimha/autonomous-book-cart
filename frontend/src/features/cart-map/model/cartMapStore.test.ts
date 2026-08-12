@@ -15,15 +15,15 @@ const serverZones: ShelfZone[] = ZONE_CODES.map((code, index) => ({
   boundaryData: '[[0,0],[10,0],[10,10],[0,10]]',
 }));
 
-/** 어느 구역에도 속하지 않는 지점 — 구역 위쪽 여백(사서 테이블 아래 통로) */
-const OUTSIDE_ZONES = { x: 50, y: 10 };
+/** 어느 구역에도 속하지 않는 지점 — 두 통로 사이, 서가 블록 위쪽 빈 바닥 */
+const OUTSIDE_ZONES = { x: 68, y: 10 };
 
 beforeEach(() => {
   // 구역에 서버 id가 채워져 있어야 zoneId↔인덱스 변환이 동작한다
   useZoneStore.getState().applyServerZones(serverZones);
   useCartMapStore.setState({
-    cartZone: 2,
-    cartPosition: ZONE_POSITIONS[2],
+    cartZone: 1,
+    cartPosition: ZONE_POSITIONS[1],
     cartYaw: 0,
     positionIntervalMs: 1_000,
     lastPositionAt: null,
@@ -32,7 +32,7 @@ beforeEach(() => {
     isMoving: false,
     arrivalZone: null,
     landmarkDestination: null,
-    announcedZone: 2, // beforeEach 기준 카트가 Z3 안에 있으므로 이미 알린 상태
+    announcedZone: 1, // beforeEach 기준 카트가 Z2 안에 있으므로 이미 알린 상태
   });
 });
 
@@ -51,7 +51,7 @@ describe('cartMapStore', () => {
   });
 
   it('applyPosition은 좌표·방향각을 갱신하고 좌표로 현재 구역을 판정한다', () => {
-    // Z3(인덱스 2)에 있던 카트가 Z1(인덱스 0) 안으로 들어온 상황
+    // Z2(인덱스 1)에 있던 카트가 Z1(인덱스 0) 안으로 들어온 상황
     useCartMapStore.getState().applyPosition(ZONE_POSITIONS[0], 1.57);
     const state = useCartMapStore.getState();
     expect(state.cartPosition).toEqual(ZONE_POSITIONS[0]);
@@ -72,7 +72,7 @@ describe('cartMapStore', () => {
   });
 
   it('applyPosition은 같은 좌표(정지)면 상태를 올리지 않는다', () => {
-    const moved = useCartMapStore.getState().applyPosition(ZONE_POSITIONS[2], 0);
+    const moved = useCartMapStore.getState().applyPosition(ZONE_POSITIONS[1], 0);
     expect(moved).toBe(false);
     expect(useCartMapStore.getState().cartStatus).toBe('IDLE');
   });
@@ -204,7 +204,7 @@ describe('cartMapStore', () => {
     expect(state.cartZone).toBe(1);
     expect(state.cartStatus).toBe('FOLLOWING');
     expect(state.isMoving).toBe(false);
-    expect(state.cartPosition).toEqual(ZONE_POSITIONS[2]);
+    expect(state.cartPosition).toEqual(ZONE_POSITIONS[1]);
   });
 
   it('abortMove(워치독)는 이동 상태를 대기로 리셋한다', () => {

@@ -36,7 +36,7 @@ describe('zoneStore', () => {
   it('코드가 같은 서버 구역의 id를 채운다', () => {
     const result = useZoneStore
       .getState()
-      .applyServerZones([serverZone(57, 'Z2'), serverZone(41, 'Z1'), serverZone(63, 'Z3')]);
+      .applyServerZones([serverZone(57, 'Z2'), serverZone(41, 'Z1')]);
 
     expect(useZoneStore.getState().isFromServer).toBe(true);
     expect(zoneIdOf(0)).toBe(41);
@@ -58,7 +58,7 @@ describe('zoneStore', () => {
   it('평면도에 있는 코드가 서버에 없으면 id를 비운 채 알린다', () => {
     const result = useZoneStore.getState().applyServerZones([serverZone(41, 'Z1')]);
 
-    expect(result.missing).toEqual(['Z2', 'Z3']);
+    expect(result.missing).toEqual(['Z2']);
     expect(zoneIdOf(0)).toBe(41);
     expect(zoneIdOf(1)).toBeNull();
   });
@@ -87,8 +87,8 @@ describe('zoneStore', () => {
     PLAN_ZONES.forEach((zone, index) => {
       expect(zoneIndexOfPoint(zone.center)).toBe(index);
     });
-    // 서가·테이블이 있는 위쪽 여백은 어느 구역에도 속하지 않는다
-    expect(zoneIndexOfPoint({ x: 50, y: 5 })).toBeNull();
+    // 두 통로 사이(서가 블록이 있는 x대)는 어느 구역에도 속하지 않는다
+    expect(zoneIndexOfPoint({ x: 68, y: 5 })).toBeNull();
   });
 
   describe('nearestZoneIndex', () => {
@@ -99,15 +99,15 @@ describe('zoneStore', () => {
     });
 
     it('구역 사이 서가 위의 점은 더 가까운 쪽 구역을 준다', () => {
-      // 3구역(x 1.0~25.5)과 2구역(x 45.0~63.1) 사이 — 왼쪽에 붙은 점
-      expect(nearestZoneIndex({ x: 28, y: 50 })).toBe(2);
+      // 2구역(x 1.7~55.1)과 1구역(x 82.6~98.9) 사이 서가 블록 — 왼쪽에 붙은 점
+      expect(nearestZoneIndex({ x: 60, y: 50 })).toBe(1);
       // 같은 틈에서 오른쪽에 붙은 점
-      expect(nearestZoneIndex({ x: 42, y: 50 })).toBe(1);
+      expect(nearestZoneIndex({ x: 78, y: 50 })).toBe(0);
     });
 
-    it('구역 위쪽 테이블 영역은 바로 아래 구역을 준다', () => {
-      // 1구역(x 70.1~86.2) 바로 위 — 가로로는 구역 안이라 세로 거리만 남는다
-      expect(nearestZoneIndex({ x: 78, y: 5 })).toBe(0);
+    it('서가 위쪽 빈 바닥도 가까운 구역을 준다', () => {
+      // 서가 블록(y 30.8~63.5) 위 빈 바닥 — 오른쪽에 치우친 점은 1구역
+      expect(nearestZoneIndex({ x: 80, y: 10 })).toBe(0);
     });
 
     it('구역 목록이 비면 null', () => {

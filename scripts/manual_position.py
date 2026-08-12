@@ -9,21 +9,26 @@
 
 사용법:
     python scripts/manual_position.py [--broker localhost]
+    # 배포 브로커(EC2 mosquitto)에 직접 발행 — 서버에 띄울 필요 없이 내 PC에서 실행.
+    # EC2 BE는 pixels 모드(MQTT_POSITION_UNIT 미설정)이므로 --unit pixels 필수!
+    python scripts/manual_position.py --broker i15c101.p.ssafy.io --username choll --password choll --unit pixels
+
+좌표 단위 (--unit, BE의 MQTT_POSITION_UNIT과 반드시 일치):
+    meters (기본)  BE가 아핀으로 픽셀 변환 — 실카트와 같은 계약 (로컬 시연 구성)
+    pixels         평면도 픽셀을 그대로 발행 — BE 무변환 (EC2 배포 서버 구성)
 
 프롬프트 명령:
-    z1 / z2 / z3      각 통로 중앙으로 이동
-    사서 / 반납        테이블 정차점으로 이동 (librarian / return 도 가능)
-    s800 s200 s100 s000  각 서가 앞 정차점으로 이동
-    start             카트 대기 지점
+    z1 / z2           각 통로 중앙으로 이동
+    s800 / s200       각 서가 앞 정차점으로 이동
+    start             카트 대기 지점 (두 통로 사이 빈 바닥)
     540,355           평면도 픽셀 직접 지정 (x,y)
     speed 0.8         이동 속도 변경 (m/s, 기본 0.5 — 이동은 순간이동이 아니라 활주)
     jump z2           활주 없이 즉시 순간이동
     q                 종료
 
 주의:
-- 발행 좌표계는 BE의 아핀 캘리브레이션과 같아야 한다. 아래 AFFINE 상수는
-  library-map-affine-initial.sql과 동일값 — **시연장에서 재캘리브레이션하면
-  이 상수도 새 UPDATE SQL 값으로 바꿀 것.**
+- **2026-08-12 평면도 교체로 meters 모드는 캘리브레이션 전까지 쓸 수 없다** (DB 아핀 NULL).
+  당분간 `--unit pixels`로만 쓰고, 재캘리브레이션 후 아래 AFFINE 상수도 새 값으로 바꿀 것.
 - 실물 Jetson의 위치 발행이 살아 있으면 같은 토픽에 이중 발행돼 마커가 널뛴다 —
   이 도구를 쓸 때는 EM 쪽 위치 브릿지를 꺼달라고 할 것.
 """
@@ -42,28 +47,24 @@ import paho.mqtt.client as mqtt
 TOPIC_POSITION = "status/position"
 TOPIC_HEARTBEAT = "status/cart"
 PUBLISH_HZ = 2.0
-# 상단 통로의 평면도 y 픽셀 — 웨이포인트 이동은 이 높이를 경유해 구역 관통을 피한다
-CORRIDOR_Y_PX = 117.0
+# 서가 블록(y 185~380)을 비켜가는 평면도 y 픽셀 — 웨이포인트 이동은 이 높이를 경유한다
+CORRIDOR_Y_PX = 90.0
 HEARTBEAT_INTERVAL_S = 5.0
 
-# world(SLAM m) -> 평면도 픽셀 아핀 (library-map-affine-initial.sql과 동일해야 함)
-AFFINE_A = ((-127.740647802, -61.889825701), (47.371462021, -97.774734011))
-AFFINE_T = (834.804938333, 357.108555490)
+# world(SLAM m) -> 평면도 픽셀 아핀.
+# ⚠️ 2026-08-12 평면도 교체로 기존 계수는 무효다 (DB에서도 NULL로 비웠다).
+#    meters 모드로 쓰려면 scripts/calibrate_map_transform.py 3점 캘리브레이션 후
+#    나온 UPDATE SQL 값을 여기에도 넣을 것. 그때까지는 --unit pixels 로만 사용한다.
+AFFINE_A = ((-20.317241, 144.564682), (108.029244, 15.182520))
+AFFINE_T = (917.881, 175.555)
 
 # 평면도 픽셀 웨이포인트 (frontend zones.ts 실측값 기준)
 WAYPOINTS: dict[str, tuple[float, float]] = {
-    "start": (800, 117),
-    "z1": (908, 355),
-    "z2": (540, 355),
-    "z3": (132, 355),
-    "사서": (350, 138),
-    "librarian": (350, 138),
-    "반납": (925, 138),
-    "return": (925, 138),
-    "s800": (205, 328),
-    "s200": (500, 328),
-    "s100": (581, 328),
-    "s000": (877, 328),
+    "start": (688, 48),   # 두 통로 사이, 서가 블록 위쪽 빈 바닥
+    "z1": (907, 300),     # 우측 통로 중앙
+    "z2": (283, 300),     # 좌측 통로 중앙
+    "s800": (530, 283),   # 800 문학 서가 앞 (Z2 쪽)
+    "s200": (846, 283),   # 200 종교 서가 앞 (Z1 쪽)
 }
 
 
@@ -124,10 +125,32 @@ def main() -> None:
     parser.add_argument("--broker", default="localhost")
     parser.add_argument("--port", type=int, default=1883)
     parser.add_argument("--speed", type=float, default=0.5)
+    parser.add_argument("--username", default=None, help="브로커 인증 계정 (배포 브로커는 필수)")
+    parser.add_argument("--password", default=None)
+    parser.add_argument(
+        "--unit",
+        choices=("meters", "pixels"),
+        default="meters",
+        help="발행 좌표 단위 — 대상 BE의 MQTT_POSITION_UNIT과 일치시킬 것 "
+        "(로컬=meters, EC2 배포=pixels)",
+    )
     args = parser.parse_args()
 
-    cart = PuppetCart(pixel_to_world(*WAYPOINTS["start"]), args.speed)
+    # pixels 모드: 평면도 픽셀을 그대로 발행 (BE 무변환) — 내부 시뮬레이션도 픽셀 공간에서 돈다.
+    # 속도는 그대로 m/s로 받되 픽셀/초로 환산한다 (평면도 1px = 약 0.0079m)
+    if args.unit == "pixels":
+        to_world = lambda px, py: (float(px), float(py))  # noqa: E731
+        to_pixel = lambda wx, wy: (wx, wy)  # noqa: E731
+        speed_scale = 1.0 / 0.0079
+    else:
+        to_world = pixel_to_world
+        to_pixel = world_to_pixel
+        speed_scale = 1.0
+
+    cart = PuppetCart(to_world(*WAYPOINTS["start"]), args.speed * speed_scale)
     client = mqtt.Client(mqtt.CallbackAPIVersion.VERSION2, client_id="manual-position")
+    if args.username is not None:
+        client.username_pw_set(args.username, args.password)
     client.connect(args.broker, args.port)
     client.loop_start()
 
@@ -156,7 +179,7 @@ def main() -> None:
     worker = threading.Thread(target=publish_loop, daemon=True)
     worker.start()
 
-    print("수동 위치 발행 중 (2Hz). 명령: z1/z2/z3, 사서, 반납, s800.., x,y | speed n | jump <명령> | q")
+    print("수동 위치 발행 중 (2Hz). 명령: z1/z2, s800, s200, start, x,y | speed n | jump <명령> | q")
     try:
         while True:
             raw = input("> ").strip().lower()
@@ -168,8 +191,8 @@ def main() -> None:
             if jump:
                 raw = raw[5:].strip()
             if raw.startswith("speed "):
-                cart.speed = float(raw.split()[1])
-                print(f"  속도 {cart.speed} m/s")
+                cart.speed = float(raw.split()[1]) * speed_scale
+                print(f"  속도 {float(raw.split()[1])} m/s")
                 continue
             if raw in WAYPOINTS:
                 px, py = WAYPOINTS[raw]
@@ -178,11 +201,11 @@ def main() -> None:
             else:
                 print("  모르는 명령입니다")
                 continue
-            # 직선 활주는 구역을 관통해 엉뚱한 진입 팝업을 만든다 —
-            # 실제 카트 동선처럼 상단 통로(y=117px)를 경유한다
-            cx, cy = world_to_pixel(cart.x, cart.y)
+            # 직선 활주는 서가 블록을 관통한다 — 실제 카트 동선처럼
+            # 서가 위쪽 높이(y=90px)를 경유한다
+            cx, cy = to_pixel(cart.x, cart.y)
             route_px = [(cx, CORRIDOR_Y_PX), (px, CORRIDOR_Y_PX), (px, py)]
-            waypoints = [pixel_to_world(*p) for p in route_px]
+            waypoints = [to_world(*p) for p in route_px]
             cart.go(waypoints, jump=jump)
             print(f"  -> plan({px:.0f}, {py:.0f}) {'즉시' if jump else '통로 경유 활주'}")
     except (KeyboardInterrupt, EOFError):
