@@ -289,7 +289,7 @@ class CartPositionTelemetryServiceTest {
 	}
 
 	@Test
-	void publishesEventWithNullMapIdWhenZoneIsUnknown() {
+	void fallsBackToConfiguredMapIdWhenZoneIsUnknown() {
 		PositionSample sample = new PositionSample(
 			1L,
 			new BigDecimal("999"),
@@ -311,6 +311,8 @@ class CartPositionTelemetryServiceTest {
 			eq("CART_POSITION_UPDATE"),
 			captor.capture()
 		);
-		assertThat(captor.getValue().toString()).contains("mapId=null");
+		// 구역 밖(통로·빈 바닥)은 정상 상태다 — mapId가 비면 FE가 지도를 못 그리므로
+		// 설정된 지도(mqtt.map-id=2)로 폴백해야 한다
+		assertThat(captor.getValue().toString()).contains("mapId=2");
 	}
 }

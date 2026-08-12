@@ -15,6 +15,28 @@
 
 ---
 
+## 2026-08-12 — ✅ BE: 구역 밖 카트일 때 지도가 안 뜨던 문제 (Claude)
+
+- **증상**: EC2 배포 후 지도 화면이 "지도를 불러오는 중이에요…"에서 멈춤. 배포물은 정상이었다
+  (배포된 map.png md5가 신규 파일과 일치, 번들에 새 좌표 82.6/56.8/96.3만 존재, 옛 3구역 값 없음)
+- **진짜 원인**: FE는 `mapId`가 있어야 MAP-01(지도 메타)을 조회하는데, BE가 **카트가 구역 안에
+  있을 때만** mapId를 채웠다 (`currentZone.getMap().getId()`, 없으면 null).
+  EC2에서는 실물 카트가 미터 좌표를 발행 + BE가 pixels 모드라 좌표가 캔버스 밖 → 구역 없음 →
+  mapId null → 지도 영구 로딩. **새 2구역 배치는 대기 지점이 두 통로 사이(구역 밖)라
+  정상 동작에서도 재현되는 결함이다.**
+- **변경** (`fix/map-id-fallback`):
+  - `CartPositionTelemetryService`: WS CART_POSITION_UPDATE의 mapId를 구역 없을 때
+    설정값(`mqtt.map-id`)으로 폴백
+  - `CartService`: CART-01 응답의 mapId도 같은 폴백 (첫 로드가 WS를 기다리지 않게)
+- **명령·결과**: `gradlew test` → **97 tests, 0 failures** (기존 "구역 모르면 mapId=null" 테스트를
+  "설정 지도로 폴백"으로 교체)
+- **로컬 재현·검증**: `carts.current_zone_id=NULL`로 구역 밖 상태 재현 →
+  수정 전 "지도를 불러오는 중" / 수정 후 `mapId:2` 응답 + 지도 정상 렌더 확인
+- **남은 것**: EC2는 실물 카트가 **미터**를 발행하는데 BE는 pixels 모드다. 좌표가 맞으려면
+  meters 전환 + 아핀 캘리브레이션이 선행돼야 한다 (평면도 교체로 아핀 NULL 상태)
+
+---
+
 ## 2026-08-09 — ✅ BE: v2 지도(재매핑본) 아핀 재계산 (Claude)
 
 - **배경**: EM이 시연장 배치(서가 블록 2개) 완료 후 **재매핑 + GIMP 정리**한 library_v2
