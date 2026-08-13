@@ -1654,3 +1654,67 @@ id  affine_a11      affine_a12     affine_a21     affine_a22       affine_tx    
 - **남은 일(사람)**: EC2에 `library-map-affine-calibrated.sql` 적용 + Jenkins 자격증명
   `choll-app-env`의 `MQTT_POSITION_UNIT=meters` 주석 해제 후 재배포. 둘 중 하나라도 빠지면
   EC2는 여전히 pixels 모드로 원본 미터값을 픽셀로 취급한다.
+
+---
+
+## 2026-08-13 — ✅ FE: 구역 진입 도착 팝업 안정화 (Claude)
+
+- **증상**: 카트가 목적지에 닿지 않았는데, 통로에 있는 동안에도 도착 모달이 반복해서 떴다.
+- **원인**: 구역 판정이 BE·FE 두 곳에 따로 있고 **디바운싱 없는 FE 쪽만 팝업을 띄운다**.
+  BE `StableZoneTracker`는 연속 3회를 요구하지만 그 결과는 DB·LED로만 나가고 WS로는 안 나간다
+  (FE가 구독하는 `CURRENT_ZONE_UPDATED`를 BE는 발행하는 곳이 없다 — backend 0건).
+  FE `cartMapStore.applyPosition`은 매 샘플 `zoneIndexOfPoint()`로 판정해 즉시 모달을 열었다.
+  여기에 Z2 사각형이 지도 면적의 약 51%라 800 서가 정차점(x 53.0%)과 경계(x 55.1%)가
+  약 11cm 거리 — 위치 오차만으로 판정이 매 샘플 흔들렸다.
+- **변경**:
+  - `stableZone.ts` 신규 — BE와 같은 `REQUIRED_CONSECUTIVE_SAMPLES = 3` 규칙의 순수 함수
+    (`observeZone`·`isStable`·`settledStreak`). 구역 밖(null)도 같이 세서, 한 샘플 튄 것으로
+    "이탈"이 확정돼 재진입 안내가 다시 나가는 일을 막는다
+  - `cartMapStore`: `zoneStreak` 상태 추가. `announcedZone`·`arrivalZone`은 확정된 뒤에만 갱신.
+    화면 표시용 `cartZone`은 기존대로 즉시 갱신(하이라이트 지연 방지)
+  - `syncFromCart`에 `zoneStreak: settledStreak(cartZone)` — 서버 구역은 BE에서 이미 안정화됨
+- **함정 하나 처리**: `applyPosition`의 `unchanged` 조기 반환은 좌표·구역이 같으면 그냥 빠져나간다.
+  멈춰 선 카트는 **같은 좌표를 2Hz로 계속 보내므로**, 연속 카운트를 조기 반환 뒤에 두면 1에서 멈춰
+  **정지한 카트는 팝업이 영영 안 뜬다.** 판정을 조기 반환 앞으로 옮기고, 조기 반환 경로에서도
+  판정 결과를 set 하도록 했다.
+- **환경**: Windows 11, pnpm + Vitest 4.1.10, 브랜치 `fix/zone-arrival-debounce` (베이스 04aa70c)
+- **명령·결과**: `pnpm vitest run` **21 files / 157 tests / 0 failures**, `pnpm lint` 무출력(통과),
+  `pnpm build` 성공 → **통과**
+- **회귀 테스트가 실제로 잡는지 확인**: 조기 반환에서 판정 반영을 되돌려 함정을 일부러 재현하니
+  의도한 5개 테스트가 정확히 실패했고, 원복 후 다시 전부 통과했다 (아래 출력)
+
+<details><summary>pnpm vitest run / lint / build, 그리고 함정 재현 시 실패 목록</summary>
+
+```text
+$ pnpm vitest run
+ Test Files  21 passed (21)
+      Tests  157 passed (157)
+   Duration  6.97s
+
+$ pnpm vitest run src/features/cart-map
+ Test Files  6 passed (6)
+      Tests  80 passed (80)
+   Duration  1.53s
+
+$ pnpm lint
+> eslint .
+(출력 없음 — 통과)
+
+$ pnpm build
+dist/assets/index-516hAbDM.js   449.96 kB │ gzip: 150.02 kB
+✓ built in 2.96s
+
+# 함정 재현(조기 반환에서 zoneStreak·settled 반영 제거) 후:
+     × 이동 명령 없이 좌표가 구역에 머무르면 도착 모달을 연다 4ms
+     × 구역 진입 판정이 확정되기 전에는 모달을 열지 않는다 1ms
+     × 완전히 멈춰 선 카트도 도착 모달을 연다 1ms
+     × 구역을 벗어났다 재진입하면 다시 알린다 0ms
+     × 첫 로드(REST 복구)로 구역이 채워지는 것은 진입으로 치지 않는다 0ms
+# 원복 후: Test Files 6 passed (6) / Tests 80 passed (80)
+```
+
+</details>
+
+- **하지 않은 검증**: 로컬 BE가 떠 있지 않아(mosquitto만 기동) 실기 왕복은 못 했다.
+  `scripts/manual_position.py`로 Z2 경계(평면도 x≈545~560px) 근처를 흔드는 시나리오는
+  스택을 띄운 뒤 사람이 확인할 것.
