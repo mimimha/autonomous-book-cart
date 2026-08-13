@@ -1,10 +1,12 @@
 import { create } from 'zustand';
 
 import { unwrapAngle } from './angle';
+import { INITIAL_ZONE_STREAK, isStable, observeZone, settledStreak } from './stableZone';
 import { START_POSITION } from './zones';
 import { zoneIndexOf, zoneIndexOfPoint } from './zoneStore';
 
 import type { MapPercent } from './mapTransform';
+import type { ZoneStreak } from './stableZone';
 import type { CartDetailStatus, MapInfo } from '@/shared/api/generated/model';
 import type { NavigationStatus } from '@/shared/api/ws/cartSocket';
 
@@ -62,11 +64,22 @@ interface CartMapState {
    *
    * 도착 안내는 두 경로로 열린다: ① 이동 명령의 ARRIVED 이벤트, ② **구역 진입**
    * (추종·수동 발행처럼 명령 없이 위치만 움직이는 경우 — ①이 영영 오지 않으므로,
-   * 좌표가 구역 안으로 들어오는 순간 바로 연다). 경계에서 좌표가 흔들려 들락날락할 때마다
+   * 좌표가 구역 안으로 들어오면 연다). 경계에서 좌표가 흔들려 들락날락할 때마다
    * 모달이 다시 뜨면 소음이라, 구역을 벗어난 뒤 재진입할 때만 다시 알린다.
    * 화면 첫 진입(REST 복구)은 "진입"이 아니므로 알리지 않는다.
+   *
+   * ②는 `zoneStreak`가 확정된 뒤에만 갱신된다 — 아래 주석 참조.
    */
   announcedZone: number | null;
+  /**
+   * 구역 판정 안정화 상태 (내부 값, 화면에 노출하지 않는다).
+   *
+   * 위치 오차로 구역이 매 샘플 바뀌면 도착 모달이 반복해 뜬다. 연속 관찰이 쌓여야
+   * `announcedZone`을 갱신하고 안내를 낸다 (규칙은 BE StableZoneTracker와 동일).
+   * 화면 표시용 `cartZone`은 이 지연 없이 즉시 갱신한다 — 하이라이트가 한 샘플 깜빡이는 것은
+   * 무해하지만 모달이 잘못 뜨는 것은 아니다.
+   */
+  zoneStreak: ZoneStreak;
   /** 도착 알림 모달에 표시할 구역 인덱스 (null이면 닫힘) */
   arrivalZone: number | null;
   /**
@@ -139,6 +152,7 @@ export const useCartMapStore = create<CartMapState>()((set, get) => ({
   arrivalZone: null,
   landmarkDestination: null,
   announcedZone: null,
+  zoneStreak: INITIAL_ZONE_STREAK,
   mapInfo: null,
   mapUnavailable: false,
   applyMapInfo: (mapInfo, isError) =>
@@ -167,31 +181,42 @@ export const useCartMapStore = create<CartMapState>()((set, get) => ({
     const cartYaw = Number.isFinite(yaw) ? unwrapAngle(state.cartYaw, yaw) : state.cartYaw;
     const zone = zoneIndexOfPoint(position);
 
+    // 구역 판정은 조기 반환보다 **먼저** 한다. 멈춰 선 카트는 완전히 같은 좌표를 주기마다
+    // 계속 보내는데, 여기서 세지 않으면 연속 관찰이 1에서 멈춰 도착 안내가 영영 나가지 않는다.
+    const zoneStreak = observeZone(state.zoneStreak, zone);
+    // 구역 진입 = 도착 안내. 테이블행 이동 중(landmarkDestination)에는 정차점이 구역 안이라
+    // 지나는 길에 모달이 뜨면 안 되므로, 안내 없이 "알린 것"으로만 기록한다
+    const entered = isStable(zoneStreak) && zone !== null && zone !== state.announcedZone;
+    const settled = isStable(zoneStreak)
+      ? {
+          announcedZone: zone,
+          ...(entered && state.landmarkDestination === null && { arrivalZone: zone }),
+        }
+      : {};
+
     // 카트가 멈춰 있으면 같은 좌표가 주기마다 계속 온다 — 바뀐 게 없으면 화면을 다시 그리지 않는다
+    // (판정 결과는 위에서 이미 반영했으므로 여기서 빠져나가도 안내는 놓치지 않는다)
     const unchanged =
       position.x === state.cartPosition.x &&
       position.y === state.cartPosition.y &&
       cartYaw === state.cartYaw &&
       zone === state.cartZone;
     if (unchanged) {
-      set({ lastPositionAt: now, positionIntervalMs });
+      set({ lastPositionAt: now, positionIntervalMs, zoneStreak, ...settled });
       return false;
     }
 
     const moved =
       Math.hypot(position.x - state.cartPosition.x, position.y - state.cartPosition.y) >
       MOVE_EPSILON_PERCENT;
-    // 구역 진입 = 도착 안내. 테이블행 이동 중(landmarkDestination)에는 정차점이 구역 안이라
-    // 지나는 길에 모달이 뜨면 안 되므로, 안내 없이 "알린 것"으로만 기록한다
-    const entered = zone !== null && zone !== state.announcedZone;
     set({
       cartPosition: position,
       cartYaw,
       cartZone: zone,
       lastPositionAt: now,
       positionIntervalMs,
-      announcedZone: zone,
-      ...(entered && state.landmarkDestination === null && { arrivalZone: zone }),
+      zoneStreak,
+      ...settled,
       // 추종(FOLLOWING) 등 다른 상태는 유지하고, 대기 중일 때만 이동 중으로 올린다
       ...(moved && !state.isMoving && state.cartStatus === 'IDLE' && { cartStatus: 'MOVING' }),
     });
@@ -245,8 +270,10 @@ export const useCartMapStore = create<CartMapState>()((set, get) => ({
         cartPosition: position ?? state.cartPosition,
         cartZone,
         // 첫 로드·재조회 복구는 "구역 진입"이 아니다 — 새로고침마다 모달이 뜨지 않게
-        // 이미 알린 것으로 기록만 한다
+        // 이미 알린 것으로 기록만 한다. 서버 구역은 BE에서 이미 안정화를 거쳤으므로
+        // 다시 셀 필요 없이 확정 상태로 시작한다
         announcedZone: cartZone,
+        zoneStreak: settledStreak(cartZone),
         cartStatus: status ?? state.cartStatus,
         isMoving: status === undefined ? state.isMoving : status === 'MOVING',
       };
