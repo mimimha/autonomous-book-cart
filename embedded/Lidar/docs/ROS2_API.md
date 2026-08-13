@@ -44,9 +44,10 @@ ROS2-01~06, 11, 13은 AI 파트 내부 토픽으로 Lidar 패키지와 무관 (�
 |---|---|---|---|---|---|---|
 | ROS2-14 | `/cart/target_pose` | geometry_msgs/PoseStamped | 단발성 목적지 이동 명령 (BE·수동). **header.frame_id 필수** — map 외 프레임은 TF 자동 변환 | **choll_mqtt_bridge `mqtt_bridge`** (MQTT-04 `cmd/move/cart` MOVE의 `target{x,y}` 변환 — 구현 완료), 수동 테스트 | goal_forwarder | ROS2-09(AI 연속 스트림·PointStamped)와 달리 ①방향 지정 가능 ②임의 프레임 허용 ③**스로틀 없이 즉시 선점**(사용자 명령 유실 방지). 웹 "구역 이동" 기능의 ROS 측 입구 |
 | ROS2-15 | `/cart/cancel` | std_msgs/String | 주행 취소. **data = requestId** (선택, 빈 문자열 허용) — MQTT-04 CANCEL의 requestId를 그대로 실어 명령↔결과(CANCELED) 추적 가능 | **choll_mqtt_bridge `mqtt_bridge`** (MQTT-04 CANCEL 변환 — 구현 완료) | goal_forwarder | 웹 취소 버튼의 ROS 측 입구. goal 응답 대기 창에 도착해도 유실되지 않도록 구현됨. Empty 대신 String을 쓰는 이유: requestId 추적성 (2026-08-03 변경) |
-| ROS2-16 | `/cart/nav_status` | std_msgs/String | 주행 상태: IDLE·NAVIGATING·SUCCEEDED·ABORTED·CANCELED·REJECTED·NAV2_UNAVAILABLE (래치 발행, 변화 시에만) | goal_forwarder | (예정) choll_mqtt_bridge — 상행 `status/nav` `{"requestId","status"}` 신설 합의 후 발행 추가 | FE `NAVIGATION_STATUS`(ACCEPTED/STARTED/ARRIVED/CANCELLED/FAILED) 이벤트의 원천 데이터. BE는 STARTED/ARRIVED/FAILED를 "카트 상행 결과 토픽 확정 후"로 보류 중(backend/CLAUDE.md). **값 매핑 팀 합의 필요** |
+| ROS2-16 | `/cart/nav_status` | std_msgs/String | 주행 상태: IDLE·NAVIGATING·SUCCEEDED·ABORTED·CANCELED·REJECTED·NAV2_UNAVAILABLE (래치 발행, 변화 시에만) | goal_forwarder | **choll_mqtt_bridge** — `status/nav-result` `{"status"}` 로 상행 (2026-08-09 구현 완료. BE 에 이미 수신부가 있어 신규 계약 협의 없이 중계만 붙였다. **계약 밖 값은 브릿지가 걸러 낸다** — BE 가 조용히 버려 이동 세션이 안 끝나기 때문) | FE `NAVIGATION_STATUS`(ACCEPTED/STARTED/ARRIVED/CANCELLED/FAILED) 이벤트의 원천 데이터. BE는 STARTED/ARRIVED/FAILED를 "카트 상행 결과 토픽 확정 후"로 보류 중(backend/CLAUDE.md). **값 매핑 팀 합의 필요** |
 | ROS2-17 | `/odom_rf2o` | nav_msgs/Odometry | 레이저 스캔매칭 오도메트리 (10Hz). TF는 `publish_tf` 인자에 따라 발행/미발행 | rf2o_laser_odometry (외부) | `odom_covariance_node`(EKF 모드), Nav2 (bt_navigator·controller·velocity_smoother) | ⚠️ **공분산이 전부 0이다** — upstream이 채우지 않는다(2026-08-08 소스 확인). EKF에 직접 넣으면 "오차 없음"으로 읽히므로 `odom_covariance_node` 중계 필수. **`/odom` 이름은 휠 오도메트리용으로 예약** |
-| ROS2-18 | `/map` | nav_msgs/OccupancyGrid | SLAM 점유 격자 지도 (0.05m/셀, TRANSIENT_LOCAL 래치) | slam_toolbox (매핑) / map_server (저장 지도 모드) | Nav2 global costmap, RViz | Nav2 경로계획의 기반 지도. 저장본(`~/maps/library_map.yaml`)의 resolution·origin이 BE `SlamCoordinateConverter`(미터↔픽셀 변환)의 입력값 |
+| ROS2-18 | `/map` | nav_msgs/OccupancyGrid | SLAM 점유 격자 지도 (0.05m/셀, TRANSIENT_LOCAL 래치) | slam_toolbox (매핑) / map_server (저장 지도 모드) | Nav2 global costmap, RViz | Nav2 경로계획의 기반 지도. 저장본(`~/maps/library_v3.yaml`)의 resolution·origin이 BE `SlamCoordinateConverter`(미터↔픽셀 변환)의 입력값 |
+| ROS2-19 | `/cart/follow_mode` | std_msgs/String | 사서 추종 모드 전환: `FOLLOW_START` / `FOLLOW_PAUSE` / `FOLLOW_STOP` (**래치** TRANSIENT_LOCAL, 좌표 없음) | **choll_mqtt_bridge `mqtt_bridge`** (MQTT-04 `cmd/move/cart` 의 FOLLOW_* 변환 — 2026-08-10 구현 완료) | goal_forwarder (`follow_gate_enabled` 게이트) | FE "추종 시작/정지" 버튼의 ROS 측 입구. 없으면 AI 가 타겟을 잡는 즉시 버튼과 무관하게 카트가 따라간다. **래치인 이유**: FE 가 추종을 켠 뒤 `goal_forwarder` 가 재기동해도 현재 모드를 즉시 받아야 한다(VOLATILE 이면 버튼을 다시 눌러야 한다). PAUSE/STOP 은 진행 중 goal 도 취소한다 |
 
 ## 부록 1. 내부 전용 인터페이스 (명세 등재 불필요 — 팀 계약 아님)
 
@@ -64,7 +65,7 @@ ROS2-01~06, 11, 13은 AI 파트 내부 토픽으로 Lidar 패키지와 무관 (�
 ## 부록 2. 명세서·문서 후속 조치 체크리스트
 
 - [ ] 노션: ROS2-08/09 상태 "완료" + Publisher/Subscriber 노드명 기입
-- [ ] 노션: 표 B(ROS2-14~18) 행 추가
+- [ ] 노션: 표 B(ROS2-14~**19**) 행 추가
 - [ ] 팀 합의: `/cmd_vel` 발행 주체 일원화 (AI 추종을 ROS2-09→Nav2 경로로 통일할지)
 - [ ] 팀 합의: `/cart/nav_status` ↔ FE NAVIGATION_STATUS 값 매핑
 - [ ] `embedded/CLAUDE.md`: 취소된 ROS2-12(micro-ROS `/wheel_speed_cmd`) 서술을

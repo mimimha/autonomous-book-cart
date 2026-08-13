@@ -11,7 +11,7 @@ BE Mosquitto 브로커(`i15c101.p.ssafy.io:1883`)와 Jetson 내부 ROS2 사이�
 | BE→카트 | MQTT-04 `cmd/move/cart` MOVE | ROS2-14 `/cart/target_pose` | `target{x,y}`(SLAM 미터) → PoseStamped(map). pixel만 오면 무시+경고 |
 | BE→카트 | MQTT-04 `cmd/move/cart` CANCEL | ROS2-15 `/cart/cancel` | String(data=requestId) |
 | BE→카트 | MQTT-04 SELECT_TARGET | — (무시) | AI `fe_bridge_node`가 `/select_target` 변환 담당 (backend/CLAUDE.md 실측) — 이중 처리 금지 |
-| BE→카트 | MQTT-04 FOLLOW_START/PAUSE/STOP | (미연결) | EM/AI 수신측 계약 미확정 — 경고 로그만 |
+| BE→카트 | MQTT-04 FOLLOW_START/PAUSE/STOP | ROS2-19 `/cart/follow_mode` | String(action), **래치** TRANSIENT_LOCAL. `goal_forwarder` 가 추종 게이트로 쓴다 (2026-08-10 구현). 래치인 이유: `goal_forwarder` 가 늦게 떠도 현재 모드를 즉시 받아야 한다 |
 | 카트→BE | MQTT-01 `status/position` | ROS2-08 `/robot_pose` | 쿼터니언→yaw 변환, 기본 2Hz 스로틀, QoS0 |
 | 카트→BE | `status/nav-result` | ROS2-16 `/cart/nav_status` | 상태 **전이 시에만** `{"status":...}`, QoS1. 계약 밖 값은 발행 안 함 |
 
@@ -90,5 +90,11 @@ python3 -m pytest src/choll_mqtt_bridge/test/test_bridge_logic.py -q
       JSON이 아니면 페이로드 전체를 상태로 읽는다
 - [ ] BE: `status/nav-result` 는 `mqtt.cart-id` 로 카트를 귀속한다 —
       다중 카트 도입 시 재협의 (위치·RFID 토픽과 같은 제약)
-- [ ] EM/AI: FOLLOW_START/PAUSE/STOP 수신 주체·동작 합의
-      (BE 정의: /target_position을 nav 목표로 소비 시작/해제하는 모드 전환)
+- [x] EM/AI: FOLLOW_START/PAUSE/STOP 수신 주체·동작 — **EM 이 받는다** (2026-08-10).
+      브릿지가 `/cart/follow_mode`(래치) 로 발행하고 `goal_forwarder` 가
+      `/target_position` 소비 게이트로 쓴다. PAUSE/STOP 은 진행 중 goal 도 취소
+      (검증된 `_on_cancel` 경로 재사용). AI `fe_bridge_logic.py` 는 FOLLOW_* 를
+      여전히 무시하므로, **단순 추종(`legacy_control:=true`) 구성에서는 이 버튼이
+      무력하다** — 그쪽은 `goal_forwarder` 를 경유하지 않는다.
+- [ ] AI: 단순 추종에서도 FOLLOW_PAUSE/STOP 이 먹히게 하려면 `reid_node` 에
+      외부 리셋 진입점이 필요하다 (현재 없음). AI 파트 영역

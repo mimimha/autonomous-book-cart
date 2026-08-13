@@ -21,7 +21,7 @@ Jetson ↔ STM32 인터페이스는 [docs/JETSON_TO_STM.md](../docs/JETSON_TO_ST
 | `motor/` | STM32 기반 모터 제어 |
 | `rfid/` | RFID 인식 |
 | `led/` | LED 제어 |
-| `Lidar/` | SLAM/NAV colcon 워크스페이스 (X4Pro + slam_toolbox + Nav2, `/robot_pose`·`/target_position` 계약 구현) |
+| `Lidar/` | SLAM/NAV colcon 워크스페이스 (X4Pro + slam_toolbox + Nav2 + EKF/ZUPT + MQTT 브릿지). 기동·진단 스크립트는 [`Lidar/scripts/`](Lidar/scripts/README.md), 노트북 인계는 [`Lidar/docs/HANDOFF_JETSON.md`](Lidar/docs/HANDOFF_JETSON.md) |
 
 ## 인터페이스 계약
 
@@ -39,8 +39,20 @@ Jetson ↔ STM32 인터페이스는 [docs/JETSON_TO_STM.md](../docs/JETSON_TO_ST
 | 추적 대상 | `status/target` | `{"image_width","image_height","tracks"}` | AI `fe_bridge_node` |
 | 주행 결과 | `status/nav-result` | `{"status"}` — `/cart/nav_status` 7종과 동일 집합 | `choll_mqtt_bridge`, 상태 전이 시에만 QoS1 |
 
-**Backend → 카트**: `cmd/move/cart` (`{"requestId","command":"MOVE\|CANCEL","zoneId","target":{x,y},"pixel":{x,y}}`),
+**Backend → 카트**: `cmd/move/cart` (`{"requestId","command":"MOVE\|CANCEL\|SELECT_TARGET\|FOLLOW_START\|FOLLOW_PAUSE\|FOLLOW_STOP","zoneId","target":{x,y},"pixel":{x,y},"trackId"}`),
 `cmd/lit/led` (`{"slot_id":[...]}`).
+
+`cmd/move/cart` 의 command 별 담당 (2026-08-10 확정):
+
+| command | 담당 | ROS2 변환 |
+|---|---|---|
+| `MOVE` / `CANCEL` | EM `choll_mqtt_bridge` | `/cart/target_pose` / `/cart/cancel` |
+| `SELECT_TARGET` | **AI `fe_bridge_node`** | `/select_target` (EM 은 무시 — 이중 처리 금지) |
+| `FOLLOW_START/PAUSE/STOP` | EM `choll_mqtt_bridge` | `/cart/follow_mode` (래치) → `goal_forwarder` 게이트 |
+
+⚠️ FOLLOW_* 게이트는 **Nav2 추종 경로에만** 작용한다. 단순 추종
+(`legacy_control:=true`, `goal_forwarder` 미경유) 에서는 이 버튼이 무력하다 —
+AI `fe_bridge_logic.py` 가 FOLLOW_* 를 무시하기 때문.
 
 > 🔴 2026-08-09 정정: 이전에 적혀 있던 `carts/{cartId}/telemetry/position` · `carts/status` ·
 > `choll/cart/rfid` 는 **BE 코드에 존재하지 않는다**(`grep choll/` 0건). 위 표가 정본이다.
