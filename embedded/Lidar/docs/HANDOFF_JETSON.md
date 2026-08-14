@@ -201,3 +201,94 @@ AI→`/cmd_vel_follow`, Nav2→`/cmd_vel_nav`, mux 가 유일한 `/cmd_vel` 발�
 
 ⚠️ `ros2 node list` 로 중복을 판단하지 말 것 — 유령 노드가 잡힌다. 권위 있는 확인은
 **`ros2 topic info <토픽> -v` 의 Publisher count** 다.
+
+---
+
+## 7. 젯슨 반납 기록 (2026-08-14)
+
+젯슨을 반납하면서 그 기기에만 있던 것을 전부 원격에 올렸다. **저장소 밖에 남은 것은
+없다.** 아래는 재현에 필요한 환경 정보다.
+
+### 7-1. 브랜치 배치
+
+| 브랜치 | 내용 |
+|---|---|
+| `em/feature/system-fusion` | 본 작업 (코드·문서·스크립트) |
+| `em/feature/nav-velocity-args` | `nav.launch.py` 속도 인자화 — 팀원 AMCL 작업과 겹쳐 분리 |
+| `em/assets/maps` | 지도 8종 62MB — **develop 에 머지하지 않는다**, 필요한 것만 꺼내 쓴다 |
+
+### 7-2. 젯슨 사양
+
+```
+JetPack   R36 (release) REVISION 4.7   (JetPack 6.x)
+OS        Ubuntu 22.04.5 LTS  aarch64
+RAM       7.6 GB 통합 메모리 (GPU/CPU 공유) + zram 스왑 3.8 GB
+ROS       Humble,  ROS_DOMAIN_ID=42
+```
+
+주요 파이썬 패키지 (노트북에서 맞춰야 할 것):
+
+```
+torch 2.11.0        torchreid 0.2.5      ultralytics 8.4.102
+tensorrt 10.3.0     numpy 1.26.4         opencv-python 4.8.1.78
+paho-mqtt 2.1.0     pyserial 3.5         supervision 0.29.1
+```
+
+⚠️ `paho-mqtt 2.1.0` 이라 콜백 API v1/v2 분기가 필요하다 — `mqtt_bridge.py` 가
+`hasattr(mqtt, "CallbackAPIVersion")` 로 처리한다. apt 의 1.5.1 을 추가로 깔면
+import 우선순위가 꼬인다.
+
+⚠️ **TensorRT 엔진은 GPU 아키텍처별 바이너리라 다른 기기로 옮겨도 안 돌아간다.**
+`~/Choll/models/*.engine`(210 MB)은 보존하지 않았다 — 노트북에서 AI 를 돌리려면
+그쪽 GPU 로 재빌드해야 한다. 즉 **AI 추종 실기 검증은 젯슨 없이는 불가능하다.**
+
+### 7-3. `~/.bashrc` 설정 (젯슨에 있던 것 — 노트북에 옮길 때 참고)
+
+```bash
+source /opt/ros/humble/setup.bash
+[ -f ~/ydlidar_ros2_ws/install/setup.bash ] && source ~/ydlidar_ros2_ws/install/setup.bash
+[ -f ~/Choll/ai/install/setup.bash ]        && source ~/Choll/ai/install/setup.bash
+
+export ROS_DOMAIN_ID=42
+
+# Nav2 모드 (legacy_control:=false — AI 는 /cmd_vel_legacy 로 격리)
+alias choll-em='cd ~/Choll && ros2 launch person_follow_robot follow_robot_launch.py \
+  fe_bridge:=true auto_select:=false \
+  be_video_ws_url:=ws://i15c101.p.ssafy.io/ws/carts/1/video/publish \
+  mqtt_host:=i15c101.p.ssafy.io mqtt_username:=choll mqtt_password:=choll \
+  legacy_control:=false'
+alias choll-fe='...'      # choll-em 과 내용 동일
+alias choll-auto='cd ~/Choll && ros2 launch person_follow_robot follow_robot_launch.py'
+
+alias choll-up='bash ~/S15P11C101/embedded/Lidar/scripts/choll_up.sh'
+alias choll-down='bash ~/S15P11C101/embedded/Lidar/scripts/choll_up.sh --down'
+```
+
+⚠️ `choll-em` 은 **`legacy_control:=false`** 라 **Nav2 구성**이다. 단순 추종에는 쓸 수
+없다 — 그건 `scripts/simple_follow_up.sh` 다. 이름이 헷갈려 실제로 시간을 버린 적이 있다.
+
+### 7-4. 하드웨어 배선 메모
+
+| 항목 | 값 |
+|---|---|
+| 라이다 | YDLIDAR X4 Pro, baud **128000**(115200 아님), 싱글채널 |
+| 라이다 TF | `base_link → laser_frame` = x +0.05, y 0, **z 0.32**(실측) |
+| 차체 | `base_link`(구동륜 차축 정중앙) 기준 front +0.10 / rear −0.50 / 좌우 ±0.22 |
+| 구동륜 중심간 | **0.42 m** (실측. yaml 의 0.38 과 4 cm 차이) |
+| 바퀴 유효반지름 | 0.0587 m (스펀지 타이어 — 하중·속도에 따라 변함) |
+| 엔코더 | 68160 counts/rev, 184809 counts/m |
+| STM 개루프 | `PWM = 10 x wheel_rad/s`, **데드존 ≈ PWM 17~20** |
+| 전원 | 배터리 직결 금지. Jetson 은 PD 트리거 케이블(15V/20V) |
+| 라이다 전류 부족 시 | 어댑터보드 **USB_PWR** 에 5V 보조 급전 (벅컨버터, 보조배터리 비권장) |
+
+### 7-5. 젯슨 고유 함정 (노트북에서는 안 나올 것들)
+
+- **통합 메모리 `lfb`** — CUDA 할당은 연속 물리 블록이 필요하고 zram 스왑은 못 쓴다.
+  `tegrastats` 의 `lfb` 가 4MB 급이면 총 RAM 이 남아도 `reid_node` 가 죽는다.
+- **VS Code + Claude Code 확장이 1.7 GB** 를 쓴다 — AI 스택(1.9 GB)과 맞먹는다.
+  실기 검증 시에는 순수 SSH 터미널을 쓰는 편이 낫다.
+- **무선 멀티캐스트 차단** — 공유기가 클라이언트 간 멀티캐스트를 막아 노트북 RViz 가
+  젯슨을 못 찾는다. `scripts/fastdds_unicast_peers.xml` 로 우회한다.
+- **이미지 편집기가 하나도 없다**(gimp/krita/pinta 전부 미설치) — 지도 편집은
+  `scripts/map_view.py`(렌더) + `scripts/map_paint.py`(좌표로 칠하기)로 했다.
+  노트북에서는 GIMP 를 쓰면 된다 (⚠️ PGM/Raw 로 **내보내기**, XCF 저장 금지).
