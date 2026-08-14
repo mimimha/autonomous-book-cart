@@ -176,3 +176,37 @@ python3 scripts/scan_analyze.py <bag_dir>
 ⚠️ 산정 결과를 드라이버 `ignore_array` 에 넣지 말 것. 드라이버에서 자르면 rf2o 가
 정지 상태에서 −0.4°/s 로 단조 드리프트한다(2026-08-07 통제 실험 4회). 마스킹은
 `scan_mask_node` 에서 한다 — 자세한 근거는 그 노드의 docstring.
+
+---
+
+## 복구된 도구 5종 (2026-08-14)
+
+08-10 `git clean` 으로 지워졌다가 `git stash` 의 untracked 영역에서 회수했다.
+젯슨 반납 전에 보존한다. 일부는 젯슨 고유 환경(모니터 없음·이미지 편집기 없음)에
+대응하려고 만든 것이라, 노트북에서는 더 나은 대안이 있을 수 있다.
+
+| 파일 | 용도 | 상태 |
+|---|---|---|
+| `choll_up.sh` | Nav2 모드 원커맨드 기동 (`--map`/`--init`/`--simple-follow`/`--linear`/`--angular`/`--down`) | `~/.bashrc` 의 `choll-up`·`choll-down` 별칭이 이 파일을 가리킨다 |
+| `choll_ai.sh` | AI 스택만 깨끗하게 1회 기동 (중복 방지) | AI 2개 기동 시 `fe_bridge_node` 가 같은 BE 웹소켓을 다퉈 FE 영상이 검게 나오는 문제 대응 |
+| `map_view.py` | `.pgm` 지도를 좌표 눈금과 함께 PNG 로 렌더 (헤드리스) | 젯슨에 이미지 편집기가 없어 만들었다 |
+| `map_paint.py` | 지도의 뚫린 벽을 **미터 좌표**로 메운다 (GIMP 대용) | 구멍은 SLAM 오류가 아니라 미관측이다 — 유리·거울·검은 벽은 원리적으로 안 채워진다 |
+| `fastdds_unicast_peers.xml` | 멀티캐스트가 막힌 무선망에서 노트북 RViz 가 젯슨을 찾게 하는 Fast DDS 설정 | 도메인 42 유니캐스트 메타트래픽 포트 17910~17940 |
+
+`choll_up.sh` 와 `simple_follow_up.sh` 의 관계:
+
+| | `choll_up.sh` | `simple_follow_up.sh` |
+|---|---|---|
+| 기본 모드 | **Nav2** (`legacy_control:=false`) | **단순 추종** (`legacy_control:=true`) |
+| 구역 이동 | ✅ | ❌ |
+| 추종 반응 | Nav2 goal 경유 (느림) | 즉응 |
+| 지도 없이 | ❌ | ✅ (`--follow-only`) |
+| 속도 인자 | `--linear`/`--angular` (⚠️ `em/feature/nav-velocity-args` 브랜치의 `nav.launch.py` 필요) | 해당 없음 |
+
+⚠️ `choll_up.sh --linear/--angular` 는 `nav.launch.py` 의 속도 인자화가 있어야 동작한다.
+그 작업은 팀원 AMCL 작업과 겹쳐 **`em/feature/nav-velocity-args` 브랜치에 따로 있다.**
+현재 `system-fusion` 의 `nav.launch.py` 로는 그 두 인자가 무시된다.
+
+`demo.launch.py`(`src/choll_slam_bringup/launch/`)도 함께 복구했다 — 라이다부터
+MQTT 상행까지 한 번에 띄우는 런치다. `choll_up.sh` 쪽이 낡은 프로세스 정리·AMCL
+lifecycle 강제 활성화·초기 위치 발행·기동 후 검증까지 해 주므로 사람은 그쪽을 쓴다.
