@@ -201,11 +201,14 @@ python3 scripts/scan_analyze.py <bag_dir>
 | 구역 이동 | ✅ | ❌ |
 | 추종 반응 | Nav2 goal 경유 (느림) | 즉응 |
 | 지도 없이 | ❌ | ✅ (`--follow-only`) |
-| 속도 인자 | `--linear`/`--angular` (⚠️ `em/feature/nav-velocity-args` 브랜치의 `nav.launch.py` 필요) | 해당 없음 |
+| 속도 인자 | `--linear`/`--angular` | 해당 없음 |
 
-⚠️ `choll_up.sh --linear/--angular` 는 `nav.launch.py` 의 속도 인자화가 있어야 동작한다.
-그 작업은 팀원 AMCL 작업과 겹쳐 **`em/feature/nav-velocity-args` 브랜치에 따로 있다.**
-현재 `system-fusion` 의 `nav.launch.py` 로는 그 두 인자가 무시된다.
+`choll_up.sh --linear/--angular` 는 `nav.launch.py` 의 속도 인자화에 의존한다 —
+2026-08-14 통합 완료라 지금은 그대로 동작한다.
+
+⚠️ `nav.launch.py` 의 기본값 `linear 0.45` / `angular 0.4` 는 실주행 체감 기반이고
+**실측 검증이 없다.** `angular 0.4` 는 바퀴 1.169 rad/s = PWM 11.7 로 모터
+데드존(20) 미만이라 제자리 회전이 안 될 수 있다. 실주행 전에 이 값부터 확인할 것.
 
 `demo.launch.py`(`src/choll_slam_bringup/launch/`)도 함께 복구했다 — 라이다부터
 MQTT 상행까지 한 번에 띄우는 런치다. `choll_up.sh` 쪽이 낡은 프로세스 정리·AMCL

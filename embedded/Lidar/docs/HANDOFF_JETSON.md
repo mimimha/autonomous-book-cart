@@ -211,11 +211,21 @@ AI→`/cmd_vel_follow`, Nav2→`/cmd_vel_nav`, mux 가 유일한 `/cmd_vel` 발�
 
 ### 7-1. 브랜치 배치
 
-| 브랜치 | 내용 |
-|---|---|
-| `em/feature/system-fusion` | 본 작업 (코드·문서·스크립트) |
-| `em/feature/nav-velocity-args` | `nav.launch.py` 속도 인자화 — 팀원 AMCL 작업과 겹쳐 분리 |
-| `em/assets/maps` | 지도 8종 62MB — **develop 에 머지하지 않는다**, 필요한 것만 꺼내 쓴다 |
+**`em/feature/system-fusion` 하나에 전부 들어 있다.** 작업 중에는 셋으로 나눠 두었으나
+팀원의 AMCL 속도 작업이 끝나 2026-08-14 에 통합했다.
+
+| 브랜치 | 내용 | 상태 |
+|---|---|---|
+| **`em/feature/system-fusion`** | **전부** (코드·문서·스크립트·지도) | 정본 |
+| `em/feature/nav-velocity-args` | `nav.launch.py` 속도 인자화 | 통합됨 — 되돌릴 때 대비해 남겨 둠 |
+| `em/assets/maps` | 지도 8종 62MB | 통합됨 — 위와 동일 |
+
+지도는 `maps/` 에 있다. 실행 시에는 `~/maps/` 로 복사해야 한다 — 런치·스크립트가
+거기서 찾는다(`simple_follow_up.sh` 기본값 `~/maps/library_v3.yaml`).
+
+```bash
+cp -a maps/library_v3.* ~/maps/
+```
 
 ### 7-2. 젯슨 사양
 

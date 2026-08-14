@@ -1,9 +1,11 @@
 # maps/ — SLAM 지도 보존본
 
-> 🔴 **이 브랜치(`em/assets/maps`)에만 있는 자산이다. `develop`/`main` 에 머지하지 않는다.**
-> 저장소를 62 MB 불리므로 필요한 사람이 이 브랜치에서 꺼내 쓴다.
+> 젯슨 반납으로 재생성이 불가능해진 지도의 보존본이다.
+> 2026-08-14 에 `em/feature/system-fusion` 으로 통합했다 (원래는 `em/assets/maps` 전용).
 >
-> 보존 시점: 2026-08-14 (Jetson Orin Nano 반납 전)
+> ⚠️ 저장소를 **62 MB** 불린다. 대부분(약 52 MB)이 `.posegraph`/`.data` 이고,
+> AMCL 로컬라이제이션에는 `.yaml`+`.pgm` 2개면 충분하다. 용량이 문제가 되면
+> 그 둘만 걷어내면 된다.
 
 ## 왜 커밋했는가 — 팀 규칙의 예외
 
@@ -19,8 +21,6 @@
 ## 쓰는 법
 
 ```bash
-git fetch origin em/assets/maps
-git checkout origin/em/assets/maps -- maps/           # 필요한 것만 꺼내기
 cp -a maps/library_v3.* ~/maps/                       # 실행 시엔 ~/maps 에 둔다
 
 ros2 launch choll_nav2 localization.launch.py map:=$HOME/maps/library_v3.yaml
