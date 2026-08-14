@@ -6,6 +6,60 @@
 > **AI 파트 기록은 [ai/test/TEST_LOG.md](../ai/test/TEST_LOG.md)로 이동했습니다.** 여기에는 FE/BE/EM 및
 > 여러 파트에 걸친 검증 기록을 남깁니다.
 
+## 2026-08-14 — ✅ develop 머지 (충돌 18건 해소) — 회귀 0건 / **실기 검증 없음** (relu 지시 / Claude 실행·기록)
+
+`em/feature/system-fusion` 이 08-04 이후 develop 을 한 번도 안 받아 62 vs 87 커밋으로
+갈라져 있었다. 실행 중인 소스를 건드리지 않으려고 **임시 워크트리에서 시험 머지** 후
+검증하고, 검증이 끝난 머지 커밋만 실브랜치에 반영했다.
+
+### ① 충돌 18건 — 성격별 해소
+
+| 대상 | 건수 | 해소 | 근거 |
+|---|---|---|---|
+| `frontend/` `backend/` `scripts/fake_jetson.py` `.claude/launch.json` | 15 | develop 채택 (`--theirs`) | 우리 브랜치의 해당 파일 커밋이 `1376c37 [chore] merge reflected` **하나뿐** — FE/BE 실작업 0건. `git log origin/develop..HEAD -- frontend` 로 확인 |
+| `ai/.../follow_robot_launch.py` | 1 | 우리 블록 유지 (마커만 제거) | `map_target`·`debug_viz` 인자 추가 vs develop 쪽 해당 위치 없음. `--ours` 로 통째 덮으면 develop 의 다른 자동머지분이 날아가므로 **수동 편집** |
+| `tests/TEST_LOG.md`, `ai/test/TEST_LOG.md` | 2 | union 병합 (양쪽 보존) | `git merge-file --union` |
+
+**`embedded/` `ros2_ws/` 충돌 0건** — Nav2·LiDAR·SLAM·MQTT/STM 브릿지는 전부 자동 머지.
+
+### ② 회귀 검증 — 머지 전후 동일
+
+```
+[머지 후]  $ python3 -m pytest src/choll_nav/test/ src/choll_mqtt_bridge/test/ -q
+2 failed, 58 passed, 2 warnings in 2.05s
+
+[머지 전]  $ python3 -m pytest src/choll_nav/test/ src/choll_mqtt_bridge/test/ -q
+2 failed, 58 passed, 2 warnings in 2.10s
+
+[머지 후]  $ ruff check embedded/Lidar/src/ ai/     -> Found 24 errors.
+[머지 전]  $ ruff check embedded/Lidar/src/ ai/     -> Found 24 errors.
+
+$ colcon build --symlink-install --packages-select choll_slam_bringup choll_nav choll_nav2 choll_mqtt_bridge
+Summary: 4 packages finished [4.50s]
+```
+
+계약 58개 통과. 실패 2건(`test_flake8`·`test_pep257`)과 ruff 24건은 **머지 전 HEAD 에서
+같은 수로 재현**되는 기존 항목이다 — 이번 머지로 생긴 회귀는 없다.
+
+`goal_forwarder.py:313` 의 08-13 수정(`if throttle else 0.0`)이 머지 후에도 유지됨을 확인.
+
+### ③ 결과
+
+```
+$ git rev-list --left-right --count origin/develop...HEAD
+origin/develop 에만: 0     HEAD 에만: 69
+```
+
+develop 을 완전히 따라잡았다. 머지 커밋 `fb07ded`. **푸시하지 않았다.**
+
+### ④ 미검증 — 다음에 할 것
+
+- **실기 검증 0건.** 젯슨 하드웨어가 분리된 상태(`/dev/ttyUSB0`·`/dev/ttyACM0` 부재,
+  ROS 노드 0개)라 주행으로 확인한 것이 없다. 빌드·단위테스트까지만이다.
+- develop 이 가져온 BE/FE 변경(`7c3e5f8` 실측 4점 아핀 캘리브레이션,
+  `3c65f2d` 2구역 평면도, `36e1c84` 구역 판정 안정화)과 EM 의 approach 수정이
+  **함께 도는 것을 본 적이 없다.** 재기동 시 구역 이동 → 도착 알림을 확인할 것.
+
 ## 2026-08-13 12:15 — ✅ 단순 추종 원커맨드 기동 성공 / reid_node CUDA OOM·AMCL lifecycle 정지 2건 규명 (relu 실기 / Claude 진단·구현·기록)
 
 `scripts/simple_follow_up.sh --fe --init 0 0 0` 첫 실행에서 **AI 9노드 중 `reid_node`
