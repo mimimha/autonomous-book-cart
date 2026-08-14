@@ -1,9 +1,11 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import { useCartMapStore } from './cartMapStore';
+import { REQUIRED_CONSECUTIVE_SAMPLES, settledStreak } from './stableZone';
 import { ZONE_CODES, ZONE_POSITIONS } from './zones';
 import { useZoneStore } from './zoneStore';
 
+import type { MapPercent } from './mapTransform';
 import type { ShelfZone } from '@/shared/api/generated/model';
 
 /** 서버 구역 응답 흉내 — 구역 id는 1·2·3, 코드 순서는 평면도와 같다 */
@@ -15,15 +17,25 @@ const serverZones: ShelfZone[] = ZONE_CODES.map((code, index) => ({
   boundaryData: '[[0,0],[10,0],[10,10],[0,10]]',
 }));
 
-/** 어느 구역에도 속하지 않는 지점 — 구역 위쪽 여백(사서 테이블 아래 통로) */
-const OUTSIDE_ZONES = { x: 50, y: 10 };
+/** 어느 구역에도 속하지 않는 지점 — 두 통로 사이, 서가 블록 위쪽 빈 바닥 */
+const OUTSIDE_ZONES = { x: 68, y: 10 };
+
+/**
+ * 구역 판정이 확정될 때까지 같은 좌표를 반복 발행한다.
+ * 실제 카트도 2Hz로 계속 발행하므로, 한 지점에 머무르는 것을 흉내낸다.
+ */
+function settleAt(position: MapPercent, yaw = 0) {
+  for (let i = 0; i < REQUIRED_CONSECUTIVE_SAMPLES; i += 1) {
+    useCartMapStore.getState().applyPosition(position, yaw);
+  }
+}
 
 beforeEach(() => {
   // 구역에 서버 id가 채워져 있어야 zoneId↔인덱스 변환이 동작한다
   useZoneStore.getState().applyServerZones(serverZones);
   useCartMapStore.setState({
-    cartZone: 2,
-    cartPosition: ZONE_POSITIONS[2],
+    cartZone: 1,
+    cartPosition: ZONE_POSITIONS[1],
     cartYaw: 0,
     positionIntervalMs: 1_000,
     lastPositionAt: null,
@@ -32,6 +44,8 @@ beforeEach(() => {
     isMoving: false,
     arrivalZone: null,
     landmarkDestination: null,
+    announcedZone: 1, // beforeEach 기준 카트가 Z2 안에 있으므로 이미 알린 상태
+    zoneStreak: settledStreak(1), // 판정도 확정 상태에서 시작 (테스트 간 누수 방지)
   });
 });
 
@@ -50,7 +64,7 @@ describe('cartMapStore', () => {
   });
 
   it('applyPosition은 좌표·방향각을 갱신하고 좌표로 현재 구역을 판정한다', () => {
-    // Z3(인덱스 2)에 있던 카트가 Z1(인덱스 0) 안으로 들어온 상황
+    // Z2(인덱스 1)에 있던 카트가 Z1(인덱스 0) 안으로 들어온 상황
     useCartMapStore.getState().applyPosition(ZONE_POSITIONS[0], 1.57);
     const state = useCartMapStore.getState();
     expect(state.cartPosition).toEqual(ZONE_POSITIONS[0]);
@@ -71,7 +85,7 @@ describe('cartMapStore', () => {
   });
 
   it('applyPosition은 같은 좌표(정지)면 상태를 올리지 않는다', () => {
-    const moved = useCartMapStore.getState().applyPosition(ZONE_POSITIONS[2], 0);
+    const moved = useCartMapStore.getState().applyPosition(ZONE_POSITIONS[1], 0);
     expect(moved).toBe(false);
     expect(useCartMapStore.getState().cartStatus).toBe('IDLE');
   });
@@ -203,7 +217,7 @@ describe('cartMapStore', () => {
     expect(state.cartZone).toBe(1);
     expect(state.cartStatus).toBe('FOLLOWING');
     expect(state.isMoving).toBe(false);
-    expect(state.cartPosition).toEqual(ZONE_POSITIONS[2]);
+    expect(state.cartPosition).toEqual(ZONE_POSITIONS[1]);
   });
 
   it('abortMove(워치독)는 이동 상태를 대기로 리셋한다', () => {
@@ -245,5 +259,88 @@ describe('cartMapStore', () => {
     useCartMapStore.getState().startMove('반납 테이블');
     useCartMapStore.getState().abortMove();
     expect(useCartMapStore.getState().landmarkDestination).toBeNull();
+  });
+
+  it('이동 명령 없이 좌표가 구역에 머무르면 도착 모달을 연다', () => {
+    // 추종·수동 발행 시나리오 — ARRIVED 이벤트가 영영 오지 않는다
+    settleAt(OUTSIDE_ZONES); // 구역 이탈
+    settleAt(ZONE_POSITIONS[0]); // Z1 진입
+    expect(useCartMapStore.getState().arrivalZone).toBe(0);
+  });
+
+  it('구역 진입 판정이 확정되기 전에는 모달을 열지 않는다', () => {
+    settleAt(OUTSIDE_ZONES);
+    for (let i = 0; i < REQUIRED_CONSECUTIVE_SAMPLES - 1; i += 1) {
+      useCartMapStore.getState().applyPosition(ZONE_POSITIONS[0], 0);
+      expect(useCartMapStore.getState().arrivalZone).toBeNull();
+    }
+    // 기준치를 채우는 마지막 한 번에 열린다
+    useCartMapStore.getState().applyPosition(ZONE_POSITIONS[0], 0);
+    expect(useCartMapStore.getState().arrivalZone).toBe(0);
+  });
+
+  it('경계에서 구역이 들락날락해도 모달이 뜨지 않는다', () => {
+    // 실제 증상: 800 서가 정차점과 Z2 경계가 약 11cm 거리라 위치 오차만으로 판정이 흔들린다
+    settleAt(OUTSIDE_ZONES);
+    for (let i = 0; i < 5; i += 1) {
+      useCartMapStore.getState().applyPosition(ZONE_POSITIONS[0], 0);
+      useCartMapStore.getState().applyPosition(OUTSIDE_ZONES, 0);
+    }
+    expect(useCartMapStore.getState().arrivalZone).toBeNull();
+  });
+
+  it('완전히 멈춰 선 카트도 도착 모달을 연다', () => {
+    // 같은 좌표가 반복되면 조기 반환에 걸린다 — 거기서 판정을 건너뛰면 안내가 영영 안 나간다
+    settleAt(OUTSIDE_ZONES);
+    const parked = { ...ZONE_POSITIONS[0] };
+    for (let i = 0; i < REQUIRED_CONSECUTIVE_SAMPLES; i += 1) {
+      // 매번 같은 값이지만 새 객체로 — WS 페이로드가 매번 새로 만들어지는 것과 같다
+      useCartMapStore.getState().applyPosition({ ...parked }, 0);
+    }
+    expect(useCartMapStore.getState().arrivalZone).toBe(0);
+  });
+
+  it('같은 구역 안에서 좌표가 움직이는 동안은 모달을 다시 열지 않는다', () => {
+    settleAt(OUTSIDE_ZONES);
+    settleAt(ZONE_POSITIONS[0]);
+    useCartMapStore.getState().dismissArrival();
+    useCartMapStore
+      .getState()
+      .applyPosition({ x: ZONE_POSITIONS[0].x + 1, y: ZONE_POSITIONS[0].y + 1 }, 0);
+    expect(useCartMapStore.getState().arrivalZone).toBeNull();
+  });
+
+  it('구역을 벗어났다 재진입하면 다시 알린다', () => {
+    settleAt(OUTSIDE_ZONES);
+    settleAt(ZONE_POSITIONS[0]);
+    useCartMapStore.getState().dismissArrival();
+    settleAt(OUTSIDE_ZONES); // 이탈
+    settleAt(ZONE_POSITIONS[0]); // 재진입
+    expect(useCartMapStore.getState().arrivalZone).toBe(0);
+  });
+
+  it('테이블행 이동 중 경유하는 구역 진입은 모달을 열지 않는다', () => {
+    useCartMapStore.getState().startMove('반납 테이블');
+    settleAt(OUTSIDE_ZONES);
+    settleAt(ZONE_POSITIONS[0]); // 정차점이 있는 Z1 진입
+    expect(useCartMapStore.getState().arrivalZone).toBeNull();
+  });
+
+  it('REST 복구 직후 같은 구역 좌표가 와도 다시 알리지 않는다', () => {
+    useCartMapStore.setState({ cartZone: null, announcedZone: null });
+    useCartMapStore.getState().syncFromCart({ zoneId: 1, status: 'IDLE' });
+    // 복구된 구역은 BE에서 이미 안정화를 거쳤으므로 확정 상태로 이어져야 한다
+    useCartMapStore.getState().applyPosition(ZONE_POSITIONS[0], 0);
+    expect(useCartMapStore.getState().arrivalZone).toBeNull();
+  });
+
+  it('첫 로드(REST 복구)로 구역이 채워지는 것은 진입으로 치지 않는다', () => {
+    useCartMapStore.setState({ cartZone: null, announcedZone: null });
+    useCartMapStore.getState().syncFromCart({ zoneId: 1, status: 'IDLE' });
+    expect(useCartMapStore.getState().arrivalZone).toBeNull();
+    // 하지만 그 구역을 떠났다 돌아오면 알린다
+    settleAt(OUTSIDE_ZONES);
+    settleAt(ZONE_POSITIONS[0]);
+    expect(useCartMapStore.getState().arrivalZone).toBe(0);
   });
 });

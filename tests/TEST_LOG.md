@@ -5595,6 +5595,697 @@ POST /api/carts/1/follow -> 400 "카트가 오프라인 상태라 추종을 시�
 
 </details>
 
+## 2026-08-12 — ✅ BE: 구역 밖 카트일 때 지도가 안 뜨던 문제 (Claude)
+
+- **증상**: EC2 배포 후 지도 화면이 "지도를 불러오는 중이에요…"에서 멈춤. 배포물은 정상이었다
+  (배포된 map.png md5가 신규 파일과 일치, 번들에 새 좌표 82.6/56.8/96.3만 존재, 옛 3구역 값 없음)
+- **진짜 원인**: FE는 `mapId`가 있어야 MAP-01(지도 메타)을 조회하는데, BE가 **카트가 구역 안에
+  있을 때만** mapId를 채웠다 (`currentZone.getMap().getId()`, 없으면 null).
+  EC2에서는 실물 카트가 미터 좌표를 발행 + BE가 pixels 모드라 좌표가 캔버스 밖 → 구역 없음 →
+  mapId null → 지도 영구 로딩. **새 2구역 배치는 대기 지점이 두 통로 사이(구역 밖)라
+  정상 동작에서도 재현되는 결함이다.**
+- **변경** (`fix/map-id-fallback`):
+  - `CartPositionTelemetryService`: WS CART_POSITION_UPDATE의 mapId를 구역 없을 때
+    설정값(`mqtt.map-id`)으로 폴백
+  - `CartService`: CART-01 응답의 mapId도 같은 폴백 (첫 로드가 WS를 기다리지 않게)
+- **명령·결과**: `gradlew test` → **97 tests, 0 failures** (기존 "구역 모르면 mapId=null" 테스트를
+  "설정 지도로 폴백"으로 교체)
+- **로컬 재현·검증**: `carts.current_zone_id=NULL`로 구역 밖 상태 재현 →
+  수정 전 "지도를 불러오는 중" / 수정 후 `mapId:2` 응답 + 지도 정상 렌더 확인
+- **남은 것**: EC2는 실물 카트가 **미터**를 발행하는데 BE는 pixels 모드다. 좌표가 맞으려면
+  meters 전환 + 아핀 캘리브레이션이 선행돼야 한다 (평면도 교체로 아핀 NULL 상태)
+
+---
+
+## 2026-08-09 — ✅ BE: v2 지도(재매핑본) 아핀 재계산 (Claude)
+
+- **배경**: EM이 시연장 배치(서가 블록 2개) 완료 후 **재매핑 + GIMP 정리**한 library_v2
+  (289×207, res 0.05, origin [-8.34, -6.94]) 도착. v1과 픽셀 정합 시도 결과 **다른 SLAM
+  세션**으로 판명 (내부 구조물 상이: v1 박스 1개 / v2 박스 2개) — v1 기준 아핀은 v2 좌표에서
+  200~650px·약 59° 어긋나 전면 무효
+- **v2 단독 분석**: 방 기울기 -8°(벽 투영 첨도), 안쪽 벽 프레임 u[123.5,233.5]·v[79.5,216.5]
+  (5.5×6.85m — v1 실측 5.5×7.0m과 일치), 서가 박스 2개 세로 배치 = 평면도 90° 회전 방향.
+  방향·좌우 확정 근거: 박스-벽 거리 비대칭(800블록 48px vs 000블록 37px)과
+  **사서 테이블 노치**(좌하단, plan (195,29)로 투영 → 사서 테이블 영역 정확히 일치)
+- **새 아핀**: A=[[-20.317, 144.565], [108.029, 15.183]], t=(917.881, 175.555)
+  — 검증 잔차: 000/100 블록 28px(19cm), 800/200 블록 37px(25cm), 노치 영역 일치
+- **반영**: `library-map-affine-v2.sql` 신규(로컬 DB 적용), `manual_position.py` AFFINE 상수 갱신
+- **주의**: v1 기준 `library-map-affine-initial.sql`은 폐기. 시연장 3점 캘리브레이션 권장은 유지
+  (이 값도 평면도 도식화 한계로 ~25cm 수준 오차 내포)
+
+## 2026-08-10 — ✅ FE: 만적 팝업 임계값 5→4 (Claude)
+
+- **배경**: RFID 5개(실물 슬롯 전부)가 찍혀야 만적 팝업이 떴는데, 4개가 찍히면 미리 뜨도록 요청
+- **변경**:
+  - `shared/config/cart.ts`: `CART_FULL_THRESHOLD = 4` 신규 (실물 슬롯 수 5는 그대로 —
+    슬롯 필터링 용도라 분리)
+  - `slotCapacity.isCartFull`: "실물 슬롯 전부 비어있지 않음" → "찬 슬롯 ≥ 임계값" 카운트로 변경.
+    부분 응답 가드는 제거 — 카운트 방식은 실제보다 적게 셀 수만 있어 거짓 경고가 없음
+  - `SlotFullModal`: 목록에 찬 슬롯만 표시(빈 칸이 "인식 중"으로 나오던 문제 예방),
+    문구 "슬롯이 모두 찼어요/5개 가득" → "카트가 가득 찼어요/N개 담김"
+- **환경**: Windows 11, pnpm + Vitest 4.1.10, 커밋 b7df980 (develop)
+- **명령·결과**: `pnpm vitest run src/features/slot-board` → **7 files, 35 tests, 0 failures** /
+  `pnpm eslint src/features/slot-board src/shared/config/cart.ts` → 0 problems
+
+<details>
+<summary>pnpm vitest run src/features/slot-board</summary>
+
+```
+ RUN  v4.1.10 C:/SSAFY/workspace/Choll/frontend
+
+ Test Files  7 passed (7)
+      Tests  35 passed (35)
+   Start at  08:08:04
+   Duration  31.06s (transform 7.85s, setup 36.87s, import 25.51s, tests 818ms, environment 119.94s)
+```
+
+</details>
+
+
+## 2026-08-09 — ✅ FE: 구역 진입 즉시 도착 팝업 (Claude)
+
+- **배경**: 도착 모달이 이동 명령의 ARRIVED 이벤트에만 묶여 있어, 추종·수동 위치 발행처럼
+  명령 없이 위치만 움직여 구역에 들어가는 경우(=시연 핵심 시나리오) 팝업이 안 떴다
+- **변경** (`frontend/fix/arrival-on-zone-entry`):
+  - `cartMapStore.announcedZone` 신규 — 좌표가 구역 안으로 들어오는 **진입 순간** 모달을 열고,
+    그 구역을 벗어나 재진입할 때까지 다시 열지 않는다 (경계 흔들림 소음 방지)
+  - 억제 규칙: 첫 로드(REST 복구)는 진입 아님 / 테이블행 이동 중 경유 구역은 알림 없이
+    기록만 (정차점이 구역 안이라 지나는 길에 뜨면 안 됨) / ARRIVED 도착도 announcedZone 기록
+- **manual_position.py 개선**: 직선 활주가 중간 구역을 관통해 엉뚱한 진입 팝업을 만들던 것
+  → 상단 통로(y=117px) 경유 경로로 변경 (MSW 시뮬레이터와 같은 동선)
+- **명령·결과**: `pnpm test --run` → **20 files, 143 tests, 0 failures** (신규 5) / `tsc` 0 / `eslint` 0
+- **브라우저 검증** (실 BE + 수동 발행기): start(구역 밖) → z3 통로 경유 활주 →
+  **Z3 경계를 넘는 순간** "3구역에 도착했어요!" 1회만 표시 (Z2 관통 팝업 없음),
+  이동 계속 중에도 모달 유지, 구역 밖 이탈 후 재진입 시 재표시
+
+## 2026-08-09 — ✅ BE: 위치 yaw 수신·변환·중계 (Claude)
+
+- **배경**: EM ROS2_API.md(2026-08-09 실측)의 🔴 지적 — EM은 `status/position`에 yaw(라디안,
+  CCW+)를 실기 발행 중인데 BE `PositionPayload`에 필드가 없어 버려지고, FE에는
+  `TEMPORARY_YAW=0`이 나가 마커가 항상 오른쪽을 봤다
+- **변경** (`backend/fix/position-yaw`):
+  - `PositionPayload`·`PositionSample`에 `yaw` 추가 (없으면 null — 구버전 페이로드 호환)
+  - `SlamCoordinateConverter.toImageYaw`: **방향도 좌표와 같은 변환을 적용** — 방향 벡터
+    (cos,sin)에 변환 선형부를 곱해 재계산. 아핀 지도는 회전·반전 반영, 기본식 지도는 부호
+    반전(-yaw, 세로반전), pixels 모드는 원값 중계
+  - `TEMPORARY_YAW` 제거, WS CART_POSITION_UPDATE에 변환된 yaw 실림 (FE는 수정 불요 —
+    이미 yaw로 마커 회전)
+- **명령·결과**: `gradlew.bat test` → 1차 **97개 중 96개 통과** (실패 1 =
+  `contextLoads`, 로컬 MySQL80 서비스 중지가 원인 — 변경과 무관).
+  MySQL80 기동 후 재실행 → **contextLoads 포함 전부 통과 (97/97)**
+- **신규 테스트**: EM 실측 페이로드(yaw 포함) 파싱 / 구버전(yaw 없음) 호환 / pixels 원값 중계 /
+  meters 세로반전(-0.5) / 아핀 회전 방향(+90°) / yaw 미수신 시 0
+
+## 2026-08-08 00:30 — ✅ E2E: 실좌표(아핀 초기값)로 전체 사슬 재검증 (Claude)
+
+- **배경**: 사람이 제공한 이미지 3장(RViz 스크린샷 원본 2732×1799 / 좌우반전본 906×645 /
+  평면도 1000×600)으로 world→평면도 아핀 초기 계수를 이미지 정합으로 산출
+- **정합 방법** (표준 라이브러리+numpy, PNG 디코더 자작):
+  1. pgm 장애물(5,649px) ↔ 반전본 벽 마스크를 FFT 상관으로 탐색 —
+     **좌우반전 + 회전 -25.85° + 배율 5.550** (겹침 1,568점, 사람 진술과 일치)
+  2. 반전본에서 안쪽 벽 크롭 후보 조합 × 서가 특징 잔차 최소화 → 크롭 x[30..812] y[30..643]
+  3. 합성 아핀: A=[[-127.74, -61.89],[47.37, -97.77]], t=(834.80, 357.11) —
+     행렬식 +15,422 (반전 상쇄로 고유회전, 예측대로), 방 크기 약 7.0×5.5m
+  4. 검증 렌더: 평면도 위에 pgm 장애물 투영 — 벽이 캔버스 가장자리에, 정사각 구조물이
+     100·000 서가 블록 안에 정확히 안착. 서가 잔차 3~62px(평면도가 도식화된 그림인 한계)
+- **적용**: `library-map-affine-initial.sql` → 로컬 DB, BE 재기동(아핀 컬럼 생성),
+  가짜 Jetson `--start-world=-0.743,2.096` (START_POSITION의 실좌표)
+- **E2E 결과** (모두 실좌표):
+  - 위치 상행: SLAM(-0.743, 2.096) → BE 변환 image=(800.00, 116.98) → FE 마커 (80%, 19.5%) —
+    목표 START(800,117)와 0.02px 오차
+  - 반납 테이블 클릭: BE 하행 `target=(-1.451, 1.538)` = 사전 계산 예측값과 정확히 일치 →
+    가짜 Jetson 주행 → 마커 (92.497%, 23%) 정지 + "반납 테이블에 도착했어요"
+- **한계·후속**: 이 계수는 **이미지 정합 기반 초기 근사값** (서가 기준 수십 cm 오차 가능).
+  시연 장소에서 `calibrate_map_transform.py` 3점 캘리브레이션으로 교체할 것
+
+## 2026-08-07 23:30 — ✅ BE: 지도 아핀 변환 + 캘리브레이션 도구 (Claude)
+
+- **배경**: EM의 실지도(library_map.pgm 366×319, res 0.05, origin [-8.14,-4.75]) 분석 결과
+  ① 방이 SLAM 좌표계에서 ~25° 회전, ② FE 평면도는 그 지도를 **좌우반전+회전+크롭**해 제작
+  (사람 확인). 반전이 섞이면 world→픽셀 변환의 부호가 뒤집혀 기존 resolution·origin
+  (세로반전식)으로는 수학적으로 표현 불가 → 일반 아핀 변환 필요. pgm 특징(서가 클러스터)으로
+  초기값 역산을 시도했으나 클러스터 배열이 평면도와 불일치해 **역산 포기, 캘리브레이션 방식 채택**
+- **변경** (`backend/feature/navigation-uplink`):
+  - `LibraryMap`에 아핀 6계수(affine_a11·a12·a21·a22·tx·ty, nullable) — REST 밖, SQL로만 주입
+  - `SlamCoordinateConverter`: 계수가 있으면 픽셀=A·world+t (역변환은 역행렬), 행렬식 0이면
+    조용한 오좌표 대신 IllegalStateException. 계수 없으면 기존 방식 폴백 (기존 테스트 무수정 통과)
+  - `scripts/calibrate_map_transform.py` 신규 — 대응점 3+개("wx,wy=px,py")로 최소제곱 아핀을
+    풀고 잔차와 library_maps UPDATE SQL 출력. 외부 의존 없음(가우스 소거 직접 구현)
+- **명령·결과**: `gradlew.bat test` → **92 tests, 0 failures** (신규 3: 아핀 우선 적용 /
+  아핀 왕복 ±0.5px / 퇴화 행렬 명시적 실패)
+- **스크립트 자가 검증**: 알려진 변환 A=[[50,50],[50,-50]], t=(180,230)의 대응점 4개 입력 →
+  정확히 복원, 잔차 0.0px, 행렬식 -5000(반전 포함) 판정 정상
+- **남은 것**: 실제 계수 — 시연 장소에서 카트를 아는 지점 3곳에 놓고 SLAM 좌표를 받아
+  스크립트 실행(도크스트링에 절차). 그 전 초기 근사값은 FE 디자인 툴의 레이어 배치 정보로 계산 예정
+
+## 2026-08-07 18:20 — ✅ FE+BE: SLAM 실측 평면도 반영, 전 좌표 재측정 (Claude)
+
+- **배경**: SLAM으로 실측해 다시 그린 평면도(1000×600)로 map.png 교체 → 통로·테이블·서가
+  배치가 모두 이동. 1px 캔버스 스캔으로 재측정해 FE 좌표와 BE 시드를 동시 갱신
+- **실측값** (픽셀 [L,T,R,B]): Z3 [10,128,255,582] / Z2 [450,128,631,582] / Z1 [827,128,989,582],
+  서가 800·200 블록 [266,263,439,393](중앙 분할 352) / 100·000 블록 [642,263,815,393](분할 728),
+  사서 테이블 [0,0,362,107] / 반납 테이블 [850,0,999,107]
+- **변경**:
+  - FE: `ZONE_RECTS`·`CORRIDOR_Y`(19.5)·`START_POSITION`·`MAP_LANDMARKS`(테이블 2+서가 4,
+    정차점 6개) 갱신. **사서 테이블 정차점(35, 23)이 구역 밖 흰 바닥이 됨** — 자유 좌표
+    이동이라 허용하고, 정차점 불변식을 "구역 안"→"장애물 밖"으로 완화
+    (서가 정차점 4개는 여전히 해당 통로 안 강제). zoneStore 테스트의 옛 좌표 하드코딩 수정
+  - BE 시드: 존 폴리곤 3개 + 책장 4면 좌표(면 중심 y=328) 갱신, 로컬 DB 적용
+- **명령·결과**: `pnpm test --run` → **20 files, 138 tests, 0 failures** / `tsc` 0 / `eslint` 0
+  (1차 실패 1건: zoneStore.test의 옛 좌표 → 신 좌표로 수정 후 통과)
+- **브라우저 검증**:
+  - 오버레이 정합(버튼 내부 기대 색 비율): 구역 99.0~99.3%, 서가 93.5~95.5%, 테이블 93.1~97.4%
+  - E2E(실 BE+가짜 Jetson): 000 총류 서가 클릭 → 마커 정확히 신 정차점 (87.7%, 54.7%),
+    신 폴리곤으로 구역 판정 → "1구역에 도착했어요!" 모달
+- **주의**: `library_maps`의 resolution·origin은 여전히 가값(0.01, 0,0) — 실기 연동 시
+  SLAM map.yaml 기준으로 평면도가 덮는 범위를 계산해 입력해야 좌표 변환이 맞는다
+
+## 2026-08-07 17:50 — ✅ FE+BE: 자유 좌표 이동 (스냅 제거) + E2E (Claude)
+
+- **배경**: 이동 명령을 2갈래로 확정 — ① 바닥(구역·통로) 아무 좌표나 찍으면 그 지점으로,
+  ② 장애물(서가 4면·테이블 2개)을 찍으면 그 앞 고정 정차점으로. 어제 넣은 BE 스냅은
+  통로 클릭까지 구역 안으로 끌어당겨 ①과 충돌 → 제거
+- **변경**:
+  - FE (`frontend/feat/map-landmarks`): `MAP_LANDMARKS`에 서가 4면 추가(클릭 영역=서가 면,
+    정차점=그 면이 보는 통로 안 0.5m 여유). 도착 안내를 랜드마크별로 구분 —
+    서가행은 구역 정리 모달(`arrival:'zone'`), 테이블·자유 지점은 이름 토스트(`arrival:'toast'`).
+    통로 클릭은 "지정한 위치"로 안내
+  - BE (`backend/feature/navigation-uplink`): `snapIntoZone` 제거, 클릭 좌표 그대로 하행.
+    장애물 회피는 FE 책임 + Nav2 거부(status/nav-result ABORTED·REJECTED→FAILED)가 안전망.
+    `PolygonZoneMatcher`는 구역 판정 `contains`만 남김(깨진 폴리곤 관용 파싱은 유지),
+    `navigation.snap-margin-meters` 삭제
+- **명령·결과**:
+  - `frontend: pnpm test --run` → **20 files, 137 tests, 0 failures** / `tsc` 0 / `eslint` 0
+  - `backend: gradlew.bat test` → **89 tests, 0 failures** (스냅 테스트 7개 제거)
+- **E2E** (BE bootRun + 가짜 Jetson + FE 8081 실연동):
+  - 흰색 상단 통로 (50%, 17%) 클릭 → 마커 (49.9%, 17%) 정지 (**스냅이 있었다면 y가
+    구역 top 20.2% 안으로 끌려갔을 좌표**), "지정한 위치로/에 …" 토스트, 모달 없음
+  - 800 문학 서가 클릭 → 마커 정확히 고정 정차점 (18.6%, 57%),
+    "800 문학 서가로 …" 시작 토스트 → 도착 시 "3구역에 도착했어요!" 구역 정리 모달
+  - 사서/반납 테이블은 직전 로그에서 검증(도착 토스트, 모달 없음) — 동작 유지
+- **삽질 기록**: 가짜 Jetson을 FE 브랜치 체크아웃 상태에서 `scripts/fake_jetson.py`로 실행하면
+  파일이 없다(BE 브랜치에만 커밋됨) — `git show`로 꺼내 임시 경로에서 실행
+
+## 2026-08-07 15:25 — ✅ BE: status/nav-result 상행 수신 + E2E 재검증 (Claude)
+
+- **배경**: EM이 ROS2 `/cart/nav_status`(ROS2-16, 7종)를 MQTT `status/nav-result`로 중계해주기로
+  확정(2026-08-07). 직전 E2E에서 확인된 공백 — BE가 ARRIVED를 못 보내 도착 안내가 안 뜨고
+  `carts.operation_status`가 NAVIGATING에 남던 문제 — 을 메우는 수신부 구현
+- **변경**:
+  - `MqttNavResultMessageHandler` 신규 — `{"status":"..."}` JSON과 평문 문자열(std_msgs/String
+    브리지 대비) 모두 수용, `mqtt.cart-id`로 귀속 (기존 수신 4종과 같은 단일 카트 제약)
+  - `NavigationService.applyCartNavResult` — NAVIGATING→WS STARTED / SUCCEEDED→ARRIVED /
+    CANCELED→CANCELLED / ABORTED·REJECTED·NAV2_UNAVAILABLE→FAILED(+failReason) / IDLE·미지의 값 무시.
+    종료 상태는 세션을 닫고 카트를 IDLE로. **세션이 없으면 이벤트 없이 DB 정리만** —
+    REST 취소 직후 카트의 CANCELED 확인 응답이 중복 CANCELLED를 만들지 않게
+  - `mqtt.nav-result-topic=status/nav-result` 프로퍼티 + MqttConfig 구독·라우팅
+  - `scripts/fake_jetson.py` — MOVE 수락 시 NAVIGATING, 도착 시 SUCCEEDED, 취소 시 CANCELED,
+    target 없는 MOVE엔 REJECTED 발행
+- **명령·결과**: `gradlew.bat test` → **BUILD SUCCESSFUL, 96 tests 0 failures**
+  (신규 4: SUCCEEDED 종결·세션 재사용 / ABORTED 사유 / 세션 없는 CANCELED 무이벤트 정리 / IDLE·미지 값 무시)
+- **E2E 재검증** (BE·가짜 Jetson 재기동, FE 8081 실연동):
+  - 2구역 클릭 → 마커 점진 이동(80%→68.9→56.9→49.5% 정지) → 토스트 "2구역으로 …" →
+    **도착 모달 "2구역에 도착했어요!"** — 직전 로그에서 "안 뜬다"던 공백이 실경로로 메워짐
+  - 반납 테이블 클릭 → "반납 테이블로 …" → **"반납 테이블에 도착했어요" 토스트만** (모달 없음),
+    마커 정확히 (93.7%, 23%) 정지
+  - BE 로그: `[MQTT RECEIVE] topic=status/nav-result {"status":"NAVIGATING"}` → "카트 주행 시작" /
+    `{"status":"SUCCEEDED"}` → "카트 주행 종료 status=ARRIVED" (navigationId 1·2 모두)
+
+<details>
+<summary>BE 로그 발췌</summary>
+
+```text
+이동 명령 접수 cartId=1, navigationId=2, zoneId=1, pixel=(937.0, 138.0), target=Target[x=9.37, y=4.62]
+[MQTT RECEIVE] topic=status/nav-result, payload={"status": "NAVIGATING", ...}
+카트 주행 시작 cartId=1, navigationId=2
+[MQTT RECEIVE] topic=status/nav-result, payload={"status": "SUCCEEDED", ...}
+카트 주행 종료 cartId=1, navigationId=2, status=ARRIVED, failReason=null
+```
+
+</details>
+
+## 2026-08-07 15:00 — ✅ E2E: FE→BE→MQTT→가짜 Jetson 왕복 실구동 (Claude)
+
+- **목적**: 실물 카트 없이 전체 사슬 검증 — FE 클릭이 MQTT 명령으로 하행하고,
+  Jetson(SLAM)의 미터 좌표 위치가 BE에서 png 픽셀로 변환돼 FE 마커를 움직이는지.
+  **FE 마커는 낙관 이동 없이 수신 위치만 따라가야 한다**
+- **구성** (모두 로컬):
+  - MySQL `chollae`에 [test-room-3zones.sql](../backend/src/main/resources/db/test-room-3zones.sql)
+    적용 → Z1(id 1)·Z2(id 3)·Z3(id 4), 지도 meta 1000×600·resolution 0.01·origin (0,0)
+  - `scripts/fake_jetson.py` 신규 — cmd/move/cart 구독, status/cart 하트비트 5초,
+    status/position **SLAM 미터** 발행(이동 5Hz/정지 1Hz), MOVE target으로 0.5m/s 등속 이동
+  - BE `bootRun` — 환경변수로 로컬 브로커·`MQTT_POSITION_UNIT=meters` 오버라이드
+    (backend/.env은 원격 브로커·옛 토픽명이라 손대지 않음)
+  - FE dev 8081, `VITE_ENABLE_MSW=false` (vite proxy → :8080)
+- **관측된 사슬** (사서 테이블 클릭 1회):
+  1. FE → `POST /navigation {"zoneId":4,"x":225,"y":138}` (Z3 + 고정 정차점)
+  2. BE → `cmd/move/cart {"requestId":1,"command":"MOVE","zoneId":4,"target":{"x":2.25,"y":4.62},"pixel":{"x":225.0,"y":138.0}}`
+     — 픽셀→미터 역변환 정확 (225×0.01 / (600−138)×0.01)
+  3. 가짜 Jetson: target까지 등속 이동하며 미터 좌표 발행
+  4. BE: `raw=(2.25, 4.62) → image=(225.00, 138.00), detectedZoneId=4, stable=true` — 미터→픽셀
+     복원과 구역 판정(Z3) 모두 정확
+  5. FE 마커: 80% → 72.05 → 64.95 → 59.95 → 49.81 → 39.74 → 29.68 → **22.5% 정지** (1초 간격 샘플)
+     — 클릭 시점에 점프하지 않고 WS 위치 스트림만 따라 점진 이동, 시작 토스트
+     "사서 테이블로 카트가 이동을 시작해요" 확인
+- **확인된 공백 (실 BE 경로)**: BE가 `NAVIGATION_STATUS_UPDATED`를 ACCEPTED/CANCELLED만 발행
+  (STARTED/ARRIVED는 카트 상행 결과 토픽 미확정) → 도착 토스트·도착 모달이 실서버에서는 뜨지 않고,
+  DB `carts.operation_status`도 NAVIGATING에 머문다. FE는 30초 워치독이 상태를 리셋.
+  → EM과 상행 결과 토픽(예: status/nav-result) 확정이 다음 과제
+
+<details>
+<summary>실측 로그 발췌</summary>
+
+```text
+# 가짜 Jetson
+명령 수신 cmd/move/cart: {"requestId": 1, "command": "MOVE", "zoneId": 4,
+  "target": {"x": 2.25, "y": 4.62}, "pixel": {"x": 225.0, "y": 138.0}}
+이동 시작 → SLAM(2.250, 4.620)
+위치 발행 {'x': 7.501, 'y': 4.894, ...} ... 도착 x=2.250 y=4.620
+
+# BE
+카트 위치 수신 cartId=1, raw=(8.0, 4.92), image=(800.00, 108.00), unit=meters, detectedZoneId=null
+카트 위치 수신 cartId=1, raw=(2.25, 4.62), image=(225.00, 138.00), unit=meters, detectedZoneId=4, stable=true
+
+# FE 마커 샘플 (1초 간격, style.left)
+80% → 72.05% → 64.95% → 59.95% → 49.81% → 39.74% → 29.68% → 22.5% (이후 고정)
+```
+
+</details>
+
+## 2026-08-07 15:05 — ✅ FE: 테이블행 이동의 안내 문구 분리 (Claude)
+
+- **배경**: 사서/반납 테이블 버튼을 눌러도 안내가 "1구역으로 이동을 시작해요 → 1구역에 도착했어요
+  (꽂을 책 0권)"로 나왔다. NAV-01·WS-FE-06에는 구역 id만 있어 BE는 테이블행임을 모른다 — FE가 기억해야 한다
+- **변경**:
+  - `cartMapStore.landmarkDestination` 신규 — `startMove('반납 테이블')`로 기록, 이동 종료
+    (ARRIVED·CANCELLED·FAILED·워치독)마다 소거. **테이블행 도착은 구역 정리 모달(arrivalZone)을
+    열지 않는다** (테이블에는 꽂을 책이 없어 "0권" 모달이 소음)
+  - `useCartMapEvents`: ARRIVED 수신 시 landmarkDestination이 있으면 `"○○에 도착했어요"` 토스트
+    (applyNavigation이 값을 지우기 전에 읽는다)
+  - `MapPanel`: 테이블 클릭 시 시작 토스트를 `"○○로 카트가 이동을 시작해요"`로. 요청-응답 사이
+    이름 전달은 ref (리렌더가 필요 없는 값)
+- **명령·결과**: `pnpm test --run` → **20 files, 137 tests, 0 failures** (신규 3: 테이블행 도착이
+  모달을 안 여는 것 / 취소 후 구역 이동은 다시 여는 것 / 워치독 소거) / `tsc` 0 / `eslint` 0
+- **브라우저 검증** (dev 8081, MSW on, MutationObserver로 토스트 수집):
+  사서 테이블 클릭 → `"사서 테이블로 카트가 이동을 시작해요"` → `"사서 테이블에 도착했어요"`,
+  ARRIVAL NOTICE 모달 미표시 확인. 구역(통로) 클릭은 기존대로 "N구역…" 안내 유지
+
+<details>
+<summary>브라우저 관찰 원본</summary>
+
+```json
+{
+ "toasts": [
+  "반납 테이블에 도착했어요",
+  "사서 테이블로 카트가 이동을 시작해요",
+  "사서 테이블에 도착했어요"
+ ],
+ "zoneModalOpen": false
+}
+```
+
+(첫 줄 "반납 테이블에…"은 같은 시각 사람이 직접 누른 클릭의 도착 토스트)
+
+</details>
+
+## 2026-08-07 14:20 — ✅ FE: 새 평면도(1000×600) 좌표 실측 교정 + 브라우저 검증 (Claude)
+
+- **배경**: 사람이 `assets/map.png`를 1000×600 신판으로 교체. 어제 눈짐작으로 넣은 좌표를
+  실측으로 교정하고 브라우저에서 동작 확인
+- **측정 방법**: dev 서버(MSW on)에서 지도 페이지의 `<img>`를 canvas에 그려 **1px 픽셀 스캔** —
+  색 분류(청록=통로, 노랑·주황=테이블, 진회색=서가)로 각 영역의 정확한 바운딩 박스를 얻음
+- **교정** (0.1~0.5% 오차):
+  - `ZONE_RECTS`: Z1 left 75.6→75.5, Z2 39.0→38.9, Z3 2.5→2.4, top 20.3→20.2, height 74.2→73.8
+  - `MAP_LANDMARKS`: 사서 width 25.8→25.7, 반납 left 87.5→87.4·width 12.5→12.6
+  - SQL 폴리곤: 실측 픽셀 [755·389·24, 121~564]로, 책장 y 343→342
+- **오버레이 정합 검증** (버튼 rect 내부 픽셀 중 기대 색 비율): Z1~Z3 **99.1~99.2%**,
+  사서 테이블 96%, 반납 테이블 91.4% (모서리 라운딩·글자 픽셀 제외하면 사실상 전면 일치, ≤1px)
+- **기능 검증** (XHR 후킹으로 NAV-01 페이로드 확인):
+  - 사서 테이블 클릭 → `{"zoneId":3,"x":225,"y":138}` = Z3 + 고정 정차점 (22.5%, 23%) ✓
+  - 반납 테이블 클릭 → `{"zoneId":1,"x":937,"y":138}` = Z1 + 고정 정차점 (93.7%, 23%) ✓
+  - 화면: "3구역에 도착했어요"(800번대 책 2권 표시) / "1구역에 도착했어요" + 카트 마커가
+    반납 테이블 바로 아래 정차, Z1 활성 테두리 (스크린샷은 세션 대화에 있음)
+- **단위 테스트 재실행**: `pnpm test --run` → **20 files, 134 tests, 0 failures**
+- 검증용으로 잠깐 켠 `.env.development.local`의 `VITE_ENABLE_MSW`는 false로 원복
+
+<details>
+<summary>실측 원본 (canvas 1px 스캔, % = px/10 · px/6)</summary>
+
+```json
+{"Z3":{"px":[24,121,236,564],"pct":[2.4,20.2,23.6,94]},
+ "Z2":{"px":[389,121,601,564],"pct":[38.9,20.2,60.1,94]},
+ "Z1":{"px":[755,121,967,564],"pct":[75.5,20.2,96.7,94]},
+ "shelves_800_200":{"px":[249,231,375,453]},
+ "shelves_100_000":{"px":[615,231,741,453]},
+ "librarian":{"px":[0,0,257,90],"pct":[0,0,25.7,15]},
+ "return":{"px":[874,0,999,90],"pct":[87.4,0,99.9,15]}}
+```
+
+NAV-01 실측 페이로드:
+
+```json
+[{"method":"POST","url":"/api/carts/1/navigation","body":{"zoneId":3,"x":225,"y":138}},
+ {"method":"POST","url":"/api/carts/1/navigation","body":{"zoneId":1,"x":937,"y":138}}]
+```
+
+</details>
+
+## 2026-08-07 13:45 — ✅ FE+BE: 테이블 고정 정차점 + 평면도 1000×600 교체 (Claude)
+
+- **변경** (`backend/feature/navigation-goal-snap` 이어서):
+  - 스냅 여유 기본값 0.3 → **0.5 m** (사람이 정한 값)
+  - `zones.ts`: 새 평면도(1000×600) 기준으로 `ZONE_RECTS`·`CORRIDOR_Y`·`START_POSITION` 재측정,
+    `MAP_LANDMARKS` 신규 — 사서/반납 테이블의 클릭 영역 + 고정 정차점
+  - `MapPanel`: 테이블 버튼 2개 (클릭 지점이 아니라 `landmark.stop`을 보낸다)
+  - `floorPlanImage.ts` `FLOOR_PLAN_SIZE` 1707×921 → 1000×600, scss `aspect-ratio` 동반 수정
+  - `test-room-3zones.sql`: 존 폴리곤·책장 좌표를 평면도 격자에서 측정해 채움
+- **정차점 불변식**: 정차점이 구역 밖이면 BE `snapIntoZone`이 조용히 옮겨버리므로,
+  "정차점은 반드시 어느 `ZONE_RECTS` 안"을 단위 테스트로 고정했다 (`zones.test.ts`)
+- **명령·결과**:
+  - `frontend: pnpm test --run` → **20 files, 134 tests, 0 failures** (신규 5)
+  - `frontend: tsc --noEmit` 0 / `eslint` 0
+  - `backend: gradlew.bat test` → **24 classes, 92 tests, 0 failures**
+    (스냅 여유 0.5m 반영: 기대값 6.0px → 10.0px)
+- **⚠️ 브라우저 확인은 못 했다.** `frontend/src/assets/map.png`가 아직 옛 그림(1707×921)이다.
+  새 1000×600 파일로 교체하기 전 스크린샷은 클릭 영역이 어긋난 모습이라 검증 가치가 없다 —
+  파일 교체 후 지도 화면에서 테이블 버튼 위치와 정차 지점을 눈으로 확인해야 한다
+
+<details>
+<summary>전체 출력</summary>
+
+```text
+$ pnpm test --run
+ Test Files  20 passed (20)
+      Tests  134 passed (134)
+   Duration  28.22s
+
+$ pnpm exec tsc --noEmit
+(출력 없음)
+
+$ pnpm lint
+> eslint .
+(출력 없음)
+
+$ gradlew.bat test
+BUILD SUCCESSFUL in 30s
+
+$ awk 집계 (build/test-results/test/*.xml)
+classes=24 tests=92 skipped=0 failures=0 errors=0
+```
+
+</details>
+
+## 2026-08-07 12:14 — ✅ BE: 구역 밖 클릭 목적지 스냅 (Claude)
+
+- **배경**: FE가 지도 전체 자유 클릭으로 바뀌면서(`897a9b6`) 서가·테이블 위 좌표도 목적지로
+  올라온다. `MapPanel.tsx:90` 주석은 "BE가 가장 가까운 이동 가능 지점으로 스냅한다"고 적었지만
+  **BE에 그 로직이 없었다** — 장애물 안이 그대로 nav goal로 하행되던 상태
+- **변경** (`backend/feature/navigation-goal-snap`, 베이스 `d8f4deb`):
+  - `PolygonZoneMatcher.closestPointInside(polygonJson, x, y, margin)` 신규 — 폴리곤 안이면
+    그대로, 밖이면 경계 최근접점을 구해 중심 쪽으로 margin만큼 당긴다. 오목 폴리곤에서 당긴 점이
+    다시 밖으로 나가면 중심으로 폴백. 폴리곤 파싱을 `vertices()`로 모으고 null·빈 문자열·깨진
+    꼭짓점을 예외 대신 빈 목록으로 다루도록 정리(기존 `contains`는 꼭짓점이 깨지면 예외를 던졌다)
+  - `NavigationService.snapIntoZone` — 클릭 좌표를 **요청에 실린 구역** 안으로 스냅.
+    다른 구역으로 튀지 않게 한 이유: FE가 이미 가장 가까운 구역을 zoneId로 보내고 그 이름으로
+    사서에게 안내하므로 목적지가 다른 구역이면 안내와 어긋난다
+  - 여유는 `navigation.snap-margin-meters`(기본 0.3) → 구역이 속한 지도의 resolution으로 픽셀 환산
+  - 하행 픽셀을 소수 2자리로 정리 — `0.3 / 0.05 = 5.999999999999999`가 MQTT에 실리던 것
+- **명령**: `backend/gradlew.bat test`
+- **환경**: Windows 11, Microsoft OpenJDK 21, Gradle 9.5.1
+- **결과**: **24 classes, 92 tests, 0 failures** (신규 8: 폴리곤 스냅 5 + NAV 스냅 3)
+- **1차 실패 → 수정**: `snapsClickOutsideZoneToNearestPointInsideZone`가
+  `pixel=Pixel[x=5.999999999999999, y=50.0]`로 실패. 테스트를 느슨하게 고치는 대신 하행 값
+  자체를 픽셀 2자리로 반올림(`roundPixel`) — EM이 읽는 페이로드에 부동소수점 노이즈를 남기지 않는다
+
+<details>
+<summary>1차 실패 출력</summary>
+
+```text
+NavigationServiceTest > snapsClickOutsideZoneToNearestPointInsideZone() FAILED
+    java.lang.AssertionError at NavigationServiceTest.java:186
+
+Expecting actual:
+  "MoveCommand[requestId=1, command=MOVE, zoneId=7, target=null, pixel=Pixel[x=5.999999999999999, y=50.0]]"
+to contain:
+  "pixel=Pixel[x=6.0, y=50.0]"
+
+37 tests completed, 1 failed
+BUILD FAILED in 59s
+```
+
+</details>
+
+<details>
+<summary>수정 후 전체 출력</summary>
+
+```text
+> Task :compileJava
+> Task :processResources
+> Task :classes
+> Task :compileTestJava
+> Task :testClasses
+> Task :test
+
+BUILD SUCCESSFUL in 46s
+4 actionable tasks: 4 executed
+
+$ awk 집계 (build/test-results/test/*.xml, 24 files)
+tests=92 skipped=0 failures=0 errors=0
+```
+
+</details>
+
+## 2026-08-07 00:24 — ✅ FE: 슬롯 만적 알림 팝업 추가 (Claude)
+
+- **배경**: 시연 카트는 RFID 리더가 5개만 달려 실물 슬롯이 5칸이다. 다 차면 사서에게
+  "북카트를 정리해달라"고 알려줄 화면이 없었다
+- **변경** (`frontend/feat/map`, 베이스 `494b8ec`):
+  - `PHYSICAL_SLOT_COUNT = 5` (shared/config/cart.ts) — DB 슬롯 12개 중 리더가 달린 범위
+  - `slotCapacity.ts` 신규: `physicalSlots`·`isCartFull`. EMPTY가 아니면 찬 것으로 센다
+    (RECOGNIZING·RECOGNITION_FAILED도 책이 물리적으로 올라가 있어 더 담을 수 없다).
+    실물 슬롯을 다 받지 못한 부분 응답은 만적으로 보지 않는다
+  - `SlotFullModal` 신규 + AppLayout에 마운트 — 슬롯 목록은 WS SLOT_UPDATED로 갱신되는
+    쿼리 캐시에서 오므로 마지막 책이 얹히는 순간 열리고 한 권 꺼내면 닫힌다
+- **막혔던 것 2가지**:
+  1. `react-hooks/set-state-in-effect` — "자리가 생기면 닫음 표시 리셋"을 useEffect + setState로
+     짰다가 린트에서 걸렸다. 조건이 풀리면 안쪽 컴포넌트가 **언마운트되며 상태가 버려지는**
+     구조로 바꿔 해결 (ArrivalModal과 같은 방식, 이펙트 0개)
+  2. 테스트에서 `setQueryData` 후 리렌더가 안 일어남 — TanStack v5가 구독자 알림을
+     `setTimeout(0)`으로 미루기 때문. 관찰용 컴포넌트로 "캐시는 바뀌었는데 렌더 값은 그대로"인
+     것을 확인한 뒤, act 안에서 매크로태스크까지 흘려보내 해결 (`await`만으로는 부족)
+- **결과**: **21 files, 129 tests, 0 failures** (신규 12: 만적 판정 8 + 팝업 6 중 일부) /
+  `tsc --noEmit` 0 / `eslint` 0
+- **스크린샷** (Playwright + 실행 중 dev 서버 5173, MSW on — 데스크톱/근접/모바일/이동 후 4장):
+  `01-slot-full-desktop.png` · `02-slot-full-closeup.png` · `03-after-confirm-slots.png` ·
+  `04-slot-full-mobile.png`
+- **알아둘 것**: MSW 픽스처의 1~5번 슬롯이 모두 OCCUPIED라 모킹 모드에서 앱을 열면 팝업이
+  바로 뜬다. 픽스처 데이터를 정확히 렌더한 결과이지만, 개발 중 거슬리면 픽스처를 실물 5칸
+  기준으로 손보는 별도 작업이 필요하다
+
+## 2026-08-07 00:00 — ✅ FE: 구역 진입 토스트 제거 (Claude)
+
+- **배경**: "카트가 N구역에 진입했어요" 토스트는 구역 단위라 정보가 거칠고, 지도의 구역
+  하이라이트·홈/지도의 현재 위치 카드가 같은 사실을 이미 보여준다. 기획상 원했던 것은
+  **책장 단위 근접 안내**인데 그건 미구현(책장 좌표를 주는 BE 엔드포인트가 없다)
+- **변경** (`frontend/feat/map`, 베이스 `7d9fd10`): `useCartMapEvents`의 토스트 2곳 제거.
+  이 토스트만을 위해 존재했던 반환값도 함께 정리 — `applyPosition`은 `PositionApplied`
+  객체 대신 `moved` 불리언만, `applyZone`은 `void`. 안 쓰이게 된 `zoneLabel` import 제거
+- **남긴 것**: 이동 명령 접수 토스트("N구역으로 카트가 이동을 시작해요")와 도착 모달 —
+  사서가 누른 행동에 대한 응답이라 성격이 다르다
+- **결과**: **19 files, 115 tests, 0 failures** / `tsc --noEmit` 0 / `eslint` 0
+- **브라우저 확인** (dev + MSW): 3구역으로 이동 → 진입 토스트 없음, 구역 하이라이트는 정상.
+  `toastsSeen: ["3구역으로 카트가 이동을 시작해요", "3구역에 도착했어요!"]` — 진입 토스트만 사라짐
+
+## 2026-08-06 23:33 — ✅ FE: 지도 바탕을 번들 평면도로 교체 + 클릭 좌표 전송 검증 (Claude)
+
+- **배경**: BE가 주는 SLAM 지도 그림(`MapInfo.imageUrl` = `/maps/test-room.png`)은 (a) 저장소·
+  배포본 어디에도 파일이 없어 nginx/vite가 `index.html`을 200으로 돌려주고 `<img>` 디코드가 실패,
+  (b) 점유격자 렌더 자체가 사서가 읽기 어려운 그림. FE가 그린 평면도(`assets/map.png`,
+  1707×921, 3통로)로 바탕을 바꾸고 구역 기하도 그 그림 기준으로 다시 잡음
+- **변경** (작업 트리, 브랜치 미분기 — `develop` 위에서 검증):
+  - `floorPlanImage.ts` 신규 (번들 그림 + 원본 크기 + "같은 바닥 범위" 전제 문서화)
+  - `zones.ts` 구역 기하 재작성 (7구역 2행 → 3통로), `zoneStore.ts`는 서버 구역을 **코드로 조인해
+    id만** 채움 (`applyServerZones`) — 위치·이름은 평면도가 정본
+  - `shelfZoneBoundary.ts`(+테스트) 삭제 — 서버 폴리곤을 그림 좌표로 쓰던 경로 제거
+  - `MapPanel.tsx`: 좌표 기준 사각형을 테두리 있는 `.canvas` → `<img>` 로 교정 (1px 테두리 때문에
+    클릭 기준 박스가 그림보다 2px 컸음, 구역 버튼 %는 패딩 박스 기준이라 서로 어긋났다)
+- **좌표 계약은 그대로**: NAV-01 `x`·`y`와 WS 위치는 여전히 BE 지도 이미지 픽셀
+- **결과**: **19 files, 115 tests, 0 failures** / `tsc --noEmit` 0 / `eslint` 0
+  (`prettier --check`는 `src/pages/search/SearchPage.tsx` 1건 경고 — 이번 변경과 무관한 기존 이슈)
+- **명령**: `pnpm --dir frontend test` · `npx tsc --noEmit` · `npx eslint .`
+- **브라우저 검증** (dev 서버 + MSW, DOM/네트워크 계측 — Browser 패널 미표시로 스크린샷 불가):
+  그림 로드·비율 일치, 구역 버튼 3개가 측정 좌표대로 배치, 통로 클릭 → NAV-01 본문이 기대 픽셀과
+  정확히 일치, 서가·테이블 클릭 → 요청 없이 안내 토스트
+
+<details>
+<summary>원본 출력 (vitest 집계 + 브라우저 계측)</summary>
+
+```
+$ npx vitest run
+ Test Files  19 passed (19)
+      Tests  115 passed (115)
+   Duration  6.32s
+
+$ npx tsc --noEmit        # 출력 없음 (exit 0)
+$ npx eslint .            # 출력 없음 (exit 0)
+
+# 브라우저 계측 1 — 그림·구역 배치 (http://localhost:5173/map, MSW on)
+{
+  "imageSrc": "/src/assets/map.png", "imageLoaded": true, "naturalSize": "1707x921",
+  "canvasAspect": 1.8535, "imageAspect": 1.8534,
+  "zones": [
+    { "label": "1구역 총류로 카트 이동",        "left": 70,  "top": 20.6, "width": 16.1, "height": 73.4 },
+    { "label": "2구역 철학·사회과학로 카트 이동", "left": 37,  "top": 20.6, "width": 17,   "height": 73.4 },
+    { "label": "3구역 문학·역사로 카트 이동",    "left": 4.2, "top": 20.6, "width": 16.8, "height": 73.4 }
+  ],
+  "cartCenterPct": { "x": 92.9, "y": 16.2 }     # START_POSITION(93, 16)
+}
+
+# 브라우저 계측 2 — 테두리 교정 전: 클릭 기준 박스가 그림보다 2px 큼
+{ "canvasRect": { "left": 308, "top": 182, "w": 647, "h": 349.08 },
+  "imageRect":  { "left": 309, "top": 183, "w": 645, "h": 347.08 },
+  "borderWidth": "1px / 1px" }
+
+# 브라우저 계측 3 — 교정 후: 클릭 지점 → NAV-01 본문이 기대 픽셀과 일치
+{ "imageRect": { "left": 309, "top": 187.5, "w": 645, "h": 347.08 },
+  "expected": { "x": 741, "y": 665 },
+  "sent": ["{\"zoneId\":2,\"x\":741,\"y\":665}"] }
+
+# 브라우저 계측 4 — 통로 밖(서가) 클릭
+{ "navRequestsSent": [], "toastLike": ["카트가 갈 수 있는 통로를 눌러주세요", ...] }
+```
+
+</details>
+
+## 2026-08-04 09:55 — ✅ BE: TRACKS_UPDATED 중계를 영상 시청자 있을 때만으로 게이트 (Claude)
+
+- **배경**: AI가 status/target을 5Hz 상시 발행 → BE가 무조건 WS 중계 → FE 콘솔에
+  TRACKS_UPDATED 스팸 (선택 모달 밖에서도). FE는 선택 모달을 열 때만 영상 WS 시청자로
+  붙으므로(명세 그대로), **시청자 존재 여부를 게이트**로 사용 — FE 수정 불필요
+- **변경** (브랜치 `backend/feature/tracks-relay-gating`):
+  - `VideoRelayHandler.hasViewers(cartId)` 신규
+  - `MqttTracksMessageHandler`: 시청자 없으면 파싱 전에 조기 리턴 (중계·로그 없음)
+- **결과**: 23 suites, **82 tests, 0 failures** (신규 1: 시청자 없으면 미중계.
+  기존 4개는 시청자 있음 스텁으로 갱신)
+- **명령**: `backend/gradlew.bat -p backend test --console=plain`
+
+## 2026-08-04 09:35 — 🐛→✅ 배포 후 실기 연동: 추종 시작 400 원인 분석 + 재시작 잔재 상태 버그 수정 (Claude)
+
+- **증상**: 배포 서버에서 FE 추종 시작 → 사서 선택 시 `POST /follow` 400.
+  젯슨 로그엔 영상 WS 502 Bad Gateway 1회.
+- **진단** (배포 서버 읽기 전용 프로브):
+  - 400 본문 = "목적지 이동 중에는 추종을 시작할 수 없습니다" — 카트 상태 MOVING(=NAVIGATING)
+  - `DELETE /navigation`이 204인데 상태가 안 풀림 → **배포 재시작으로 인메모리 이동 세션은
+    사라졌는데 DB operationStatus만 NAVIGATING으로 남은 고아 상태** (cancel이 세션 없으면
+    상태 청소 없이 무시하는 버그). `POST /navigation`(202, navigationId=1로 재시작 확인) 후
+    `DELETE`로 응급 복구 → IDLE 확인
+  - 영상 502는 배포 재시작 순간의 일시 현상 — 뷰어 접속 검증 결과 **3초에 33프레임(≈11fps)
+    정상 스트리밍**, fe_bridge 자동 재접속 성공. SELECT_TARGET → `/select_target` 변환도 정상
+- **수정** (브랜치 `backend/fix/stale-operation-status`):
+  - `NavigationService.cancel` / `FollowControlService.stop`: 세션이 없어도 DB 상태가
+    NAVIGATING/FOLLOWING이면 IDLE로 청소 (MQTT·WS 발행 없이)
+  - `CartOperationStatusReconciler` 신규 (ApplicationRunner): **기동 시** NAVIGATING/FOLLOWING
+    잔재를 일괄 IDLE 리셋 — 기동 직후엔 어떤 인메모리 세션도 존재할 수 없으므로 안전
+- **결과**: 24 suites, **84 tests, 0 failures** (신규 3: cancel 고아 정리, stop 고아 정리,
+  기동 리컨실러)
+
+<details>
+<summary>배포 서버 프로브 원본 + gradle 집계</summary>
+
+```
+GET /api/carts/1 -> {"status":"MOVING","online":true,...}
+POST /follow -> 400 "목적지 이동 중에는 추종을 시작할 수 없습니다..."
+DELETE /navigation -> 204 (상태 그대로 MOVING — 버그)
+POST /navigation {"zoneId":1} -> 202 {"navigationId":1,...}  # id=1 → 재시작 후 첫 세션
+DELETE /navigation -> 204
+GET /api/carts/1 -> {"status":"IDLE",...}  # 복구 확인
+ws://.../ws/carts/1/video -> frames received in ~3s: 33
+```
+
+```
+# build/test-results/test/*.xml 집계
+suites=24 tests=84 failures=0 errors=0
+```
+
+</details>
+
+## 2026-08-03 22:00 — ✅ BE 로컬 E2E: 추종·이동 명령 전 시나리오 통과 (가짜 카트로 실브로커 검증) (Claude)
+
+- **목적**: main 배포 전에 FOLLOW-01/02/04 + MOVE 페이로드 개편을 실제 브로커·WS로 검증
+  (Jetson·RPi 부재 — 카트는 파이썬 가짜 카트로 대체)
+- **환경**: 로컬 BE(bootRun, localhost:8080) + 로컬 MySQL + **EC2 실브로커**(i15c101:1883).
+  가짜 카트 = paho-mqtt(하트비트 5초 발행 + `cmd/move/cart` 구독), WS = websocket-client(`/ws/carts/1`)
+- **커밋**: develop `3756f6a` (MR 머지 후)
+- **결과**: 12 케이스 전부 기대값과 일치
+  | 케이스 | 결과 |
+  |---|---|
+  | 405 프로브 (GET /follow/pause) | ✅ 405 |
+  | 가짜 하트비트 → 카트 ONLINE 전환 | ✅ online:true (MQTT→BE→DB) |
+  | 추종 시작 | ✅ 202 FOLLOWING + MQTT FOLLOW_START + WS FOLLOWING |
+  | 중복 시작 | ✅ 400 "이미 추종 중" (발행 없음) |
+  | 일시정지 | ✅ 202 PAUSED + MQTT FOLLOW_PAUSE + WS PAUSED |
+  | 일시정지 멱등 | ✅ 202, MQTT 재발행 없음 |
+  | 재개 | ✅ 202, 같은 followId로 FOLLOW_START 재발행 |
+  | 종료 / 종료 멱등 | ✅ 204 + FOLLOW_STOP + WS STOPPED / 204 발행 없음 |
+  | 무세션 일시정지 | ✅ 400 |
+  | 이동 중 추종 시작 | ✅ 400 "목적지 이동 중" (취소 후 재시도 가능) |
+  | MOVE 페이로드 | ✅ 구역 중심 `pixel:{225,75}` / 클릭 픽셀 `{612.5,431}` 전달, `target:null`(pixels 모드 정상), CANCEL 좌표 null |
+  | 하트비트 중단 → 워치독 OFFLINE → 추종 시작 | ✅ ~18초 뒤 OFFLINE + WS CART_CONNECTION_UPDATED, 400 "오프라인" |
+- **미검증**: `target` 미터 변환 실값(지도 메타 입력 후), EM·AI의 FOLLOW_*/MOVE 수신(수신측 미구현),
+  FE 버튼 통합(BE 로컬 서버 살려둠 — FE dev 서버 붙여서 확인 가능)
+- **참고**: EC2 공용 브로커라 가짜 하트비트를 배포 BE도 수신 — 테스트 동안 배포 환경 카트가
+  잠시 ONLINE으로 표시됨 (중단 후 15초 뒤 OFFLINE 복귀, 실카트 전원 꺼짐 상태라 무해)
+
+<details>
+<summary>REST 응답 · MQTT 수신 · WS 수신 원본</summary>
+
+```
+GET  /api/carts/1/follow/pause -> 405 Method Not Allowed
+POST /api/carts/1/follow -> 202 {"followId":1,"status":"FOLLOWING"}
+POST /api/carts/1/follow -> 400 "이미 추종 중입니다."
+POST /api/carts/1/follow/pause -> 202 {"followId":1,"status":"PAUSED"}
+POST /api/carts/1/follow/pause -> 202 {"followId":1,"status":"PAUSED"}
+POST /api/carts/1/follow -> 202 {"followId":1,"status":"FOLLOWING"}
+DELETE /api/carts/1/follow -> 204
+DELETE /api/carts/1/follow -> 204
+POST /api/carts/1/follow/pause -> 400 "진행 중인 추종이 없어 일시정지할 수 없습니다."
+POST /api/carts/1/navigation {"zoneId":1} -> 202 {"navigationId":1,"status":"ACCEPTED",...}
+POST /api/carts/1/follow -> 400 "목적지 이동 중에는 추종을 시작할 수 없습니다..."
+DELETE /api/carts/1/navigation -> 204
+POST /api/carts/1/navigation {"zoneId":1,"x":612.5,"y":431.0} -> 202
+DELETE /api/carts/1/navigation -> 204
+(하트비트 중단, 워치독 전환 후)
+POST /api/carts/1/follow -> 400 "카트가 오프라인 상태라 추종을 시작할 수 없습니다."
+```
+
+```
+# cmd/move/cart 수신 (가짜 카트, EC2 브로커 경유)
+{"requestId":1,"command":"FOLLOW_START"}
+{"requestId":1,"command":"FOLLOW_PAUSE"}
+{"requestId":1,"command":"FOLLOW_START"}
+{"requestId":1,"command":"FOLLOW_STOP"}
+{"requestId":1,"command":"MOVE","zoneId":1,"target":null,"pixel":{"x":225.0,"y":75.0}}
+{"requestId":1,"command":"CANCEL","zoneId":1,"target":null,"pixel":null}
+{"requestId":2,"command":"MOVE","zoneId":1,"target":null,"pixel":{"x":612.5,"y":431.0}}
+{"requestId":2,"command":"CANCEL","zoneId":1,"target":null,"pixel":null}
+```
+
+```
+# /ws/carts/1 수신
+{"type":"FOLLOW_STATUS_UPDATED","payload":{"followId":1,"status":"FOLLOWING","failReason":null}}
+{"type":"FOLLOW_STATUS_UPDATED","payload":{"followId":1,"status":"PAUSED","failReason":null}}
+{"type":"FOLLOW_STATUS_UPDATED","payload":{"followId":1,"status":"FOLLOWING","failReason":null}}
+{"type":"FOLLOW_STATUS_UPDATED","payload":{"followId":1,"status":"STOPPED","failReason":null}}
+{"type":"NAVIGATION_STATUS_UPDATED","payload":{"navigationId":1,"status":"ACCEPTED",...}}
+{"type":"NAVIGATION_STATUS_UPDATED","payload":{"navigationId":1,"status":"CANCELLED",...}}
+{"type":"NAVIGATION_STATUS_UPDATED","payload":{"navigationId":2,"status":"ACCEPTED",...}}
+{"type":"NAVIGATION_STATUS_UPDATED","payload":{"navigationId":2,"status":"CANCELLED",...}}
+{"type":"CART_CONNECTION_UPDATED","payload":{"online":false,"lastSeenAt":"2026-08-03T21:57:03.29962"}}
+```
+
+</details>
+
+
 ## 2026-08-03 21:33 — ✅ BE: MOVE 하행에 SLAM 미터 target 추가 + NAV-01 픽셀 클릭 지원 (Claude)
 
 - **명령**: `backend/gradlew.bat -p backend test --console=plain`
@@ -6527,3 +7218,117 @@ BUILD FAILED in 3s
 
 ---
 
+
+---
+
+## 2026-08-12 — ✅ BE: 시연장 실측 4점 아핀 캘리브레이션 (Claude)
+
+- **배경**: 2026-08-12 평면도(map.png) 교체로 `library_maps` 아핀을 NULL로 비워둔 상태였다.
+  실카트가 `meters`로 발행하므로 캘리브레이션 없이는 화면 마커가 전혀 맞지 않는다.
+- **대응점**: 처음엔 3점(통로 끝 기준)으로 측정했으나 **3점은 6-DOF 아핀을 정확히 결정**해
+  잔차가 0.0px로 나오면서 오차가 60°/41° 기울어진 평행사변형(스큐)으로 숨었다. 원인은
+  "Z2 통로 아래쪽 끝"이라는 내 지시가 x를 고정하지 못한 것 — **서가 블록 네 모서리**로
+  다시 측정해 4점(과결정)으로 최소제곱 적합했다.
+- **결과**: `A=[[165.752827190, 80.816259868], [82.910793588, -177.475944698]]`,
+  `t=(848.928930716, 512.551048234)`
+  — 축 사이각 92.1°, 축척 185.3 / 195.0 px/m, 평면도 전체 5.42 × 3.06 m (모서리 89.0°)
+- **반영**: `backend/src/main/resources/db/library-map-affine-calibrated.sql` 신규(로컬 DB 적용 확인),
+  `scripts/manual_position.py`의 `AFFINE_A`/`AFFINE_T` 동일값 동기화
+- **환경**: Windows 11, Miniforge Python, MySQL 8.0 로컬, 브랜치 `backend/chore/affine-calibrated`
+  (베이스 e27d062 = origin/develop)
+- **명령·결과**: 아래 원본 출력 — 대응점 잔차 최대 6.8px(≈3.5cm), 왕복 변환 오차 0,
+  독립 실측 교차검증(800 서가 앞 `(-2.18, 0.322)`) 오차 9.9cm → **통과**
+
+<details><summary>python (아핀 검증) / mysql</summary>
+
+```text
+== 대응점 잔차 (서가 블록 네 모서리) ==
+  TL world(-2.130,+0.877) -> (  566.8,  180.3)  실측(568,185)  잔차 4.9px
+  BL world(-1.660,-0.056) -> (  569.3,  384.8)  실측(568,381)  잔차 4.0px
+  BR world(-0.492,+0.547) -> (  811.6,  374.7)  실측(814,381)  잔차 6.8px
+  TR world(-0.891,+1.400) -> (  814.4,  190.2)  실측(814,185)  잔차 5.2px
+
+== 웨이포인트 역변환 ==
+  start  px(688, 48)    -> (-1.830,+1.763)m  왕복오차 0.000000px
+  z1     px(907, 300)   -> (-0.190,+1.109)m  왕복오차 0.000000px
+  z2     px(283, 300)   -> (-3.256,-0.324)m  왕복오차 0.000000px
+  s800   px(530, 283)   -> (-2.081,+0.321)m  왕복오차 0.000000px
+  s200   px(846, 283)   -> (-0.528,+1.047)m  왕복오차 0.000000px
+
+== 교차검증: 800 서가 앞 독립 실측 (-2.18,0.322) ==
+  예측 (-2.081,+0.321)m  오차 9.9cm
+
+mysql> SELECT id, affine_a11, affine_a12, affine_a21, affine_a22, affine_tx, affine_ty FROM library_maps;
+id  affine_a11      affine_a12     affine_a21     affine_a22       affine_tx      affine_ty
+2   165.752827190   80.816259868   82.910793588   -177.475944698   848.928930716  512.551048234
+```
+
+</details>
+
+- **남은 일(사람)**: EC2에 `library-map-affine-calibrated.sql` 적용 + Jenkins 자격증명
+  `choll-app-env`의 `MQTT_POSITION_UNIT=meters` 주석 해제 후 재배포. 둘 중 하나라도 빠지면
+  EC2는 여전히 pixels 모드로 원본 미터값을 픽셀로 취급한다.
+
+---
+
+## 2026-08-13 — ✅ FE: 구역 진입 도착 팝업 안정화 (Claude)
+
+- **증상**: 카트가 목적지에 닿지 않았는데, 통로에 있는 동안에도 도착 모달이 반복해서 떴다.
+- **원인**: 구역 판정이 BE·FE 두 곳에 따로 있고 **디바운싱 없는 FE 쪽만 팝업을 띄운다**.
+  BE `StableZoneTracker`는 연속 3회를 요구하지만 그 결과는 DB·LED로만 나가고 WS로는 안 나간다
+  (FE가 구독하는 `CURRENT_ZONE_UPDATED`를 BE는 발행하는 곳이 없다 — backend 0건).
+  FE `cartMapStore.applyPosition`은 매 샘플 `zoneIndexOfPoint()`로 판정해 즉시 모달을 열었다.
+  여기에 Z2 사각형이 지도 면적의 약 51%라 800 서가 정차점(x 53.0%)과 경계(x 55.1%)가
+  약 11cm 거리 — 위치 오차만으로 판정이 매 샘플 흔들렸다.
+- **변경**:
+  - `stableZone.ts` 신규 — BE와 같은 `REQUIRED_CONSECUTIVE_SAMPLES = 3` 규칙의 순수 함수
+    (`observeZone`·`isStable`·`settledStreak`). 구역 밖(null)도 같이 세서, 한 샘플 튄 것으로
+    "이탈"이 확정돼 재진입 안내가 다시 나가는 일을 막는다
+  - `cartMapStore`: `zoneStreak` 상태 추가. `announcedZone`·`arrivalZone`은 확정된 뒤에만 갱신.
+    화면 표시용 `cartZone`은 기존대로 즉시 갱신(하이라이트 지연 방지)
+  - `syncFromCart`에 `zoneStreak: settledStreak(cartZone)` — 서버 구역은 BE에서 이미 안정화됨
+- **함정 하나 처리**: `applyPosition`의 `unchanged` 조기 반환은 좌표·구역이 같으면 그냥 빠져나간다.
+  멈춰 선 카트는 **같은 좌표를 2Hz로 계속 보내므로**, 연속 카운트를 조기 반환 뒤에 두면 1에서 멈춰
+  **정지한 카트는 팝업이 영영 안 뜬다.** 판정을 조기 반환 앞으로 옮기고, 조기 반환 경로에서도
+  판정 결과를 set 하도록 했다.
+- **환경**: Windows 11, pnpm + Vitest 4.1.10, 브랜치 `fix/zone-arrival-debounce` (베이스 04aa70c)
+- **명령·결과**: `pnpm vitest run` **21 files / 157 tests / 0 failures**, `pnpm lint` 무출력(통과),
+  `pnpm build` 성공 → **통과**
+- **회귀 테스트가 실제로 잡는지 확인**: 조기 반환에서 판정 반영을 되돌려 함정을 일부러 재현하니
+  의도한 5개 테스트가 정확히 실패했고, 원복 후 다시 전부 통과했다 (아래 출력)
+
+<details><summary>pnpm vitest run / lint / build, 그리고 함정 재현 시 실패 목록</summary>
+
+```text
+$ pnpm vitest run
+ Test Files  21 passed (21)
+      Tests  157 passed (157)
+   Duration  6.97s
+
+$ pnpm vitest run src/features/cart-map
+ Test Files  6 passed (6)
+      Tests  80 passed (80)
+   Duration  1.53s
+
+$ pnpm lint
+> eslint .
+(출력 없음 — 통과)
+
+$ pnpm build
+dist/assets/index-516hAbDM.js   449.96 kB │ gzip: 150.02 kB
+✓ built in 2.96s
+
+# 함정 재현(조기 반환에서 zoneStreak·settled 반영 제거) 후:
+     × 이동 명령 없이 좌표가 구역에 머무르면 도착 모달을 연다 4ms
+     × 구역 진입 판정이 확정되기 전에는 모달을 열지 않는다 1ms
+     × 완전히 멈춰 선 카트도 도착 모달을 연다 1ms
+     × 구역을 벗어났다 재진입하면 다시 알린다 0ms
+     × 첫 로드(REST 복구)로 구역이 채워지는 것은 진입으로 치지 않는다 0ms
+# 원복 후: Test Files 6 passed (6) / Tests 80 passed (80)
+```
+
+</details>
+
+- **하지 않은 검증**: 로컬 BE가 떠 있지 않아(mosquitto만 기동) 실기 왕복은 못 했다.
+  `scripts/manual_position.py`로 Z2 경계(평면도 x≈545~560px) 근처를 흔드는 시나리오는
+  스택을 띄운 뒤 사람이 확인할 것.
