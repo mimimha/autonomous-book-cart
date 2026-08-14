@@ -8,6 +8,7 @@ import com.ssafy.backend.zone.domain.Zone;
 import io.swagger.v3.oas.annotations.media.Schema;
 import java.math.BigDecimal;
 import java.time.LocalDateTime;
+import org.springframework.beans.factory.annotation.Value;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 
@@ -16,13 +17,21 @@ import org.springframework.transaction.annotation.Transactional;
 public class CartService {
 
 	private final CartRepository repository;
+	// 카트가 구역 밖(통로·빈 바닥)에 있으면 구역에서 지도를 끌어올 수 없다 —
+	// 그때 응답할 지도. mapId가 비면 FE가 지도 메타(MAP-01)를 조회하지 못해 화면이
+	// "지도를 불러오는 중"에 갇힌다 (CartPositionTelemetryService의 폴백과 같은 이유).
+	private final long fallbackMapId;
 
-	public CartService(CartRepository repository) {
+	public CartService(
+		CartRepository repository,
+		@Value("${mqtt.map-id:2}") long fallbackMapId
+	) {
 		this.repository = repository;
+		this.fallbackMapId = fallbackMapId;
 	}
 
 	public Response findById(Long id) {
-		return Response.from(getCart(id));
+		return Response.from(getCart(id), fallbackMapId);
 	}
 
 	public Cart getCart(Long id) {
@@ -51,14 +60,14 @@ public class CartService {
 		@Schema(requiredMode = Schema.RequiredMode.REQUIRED, nullable = true)
 		LocalDateTime lastSeenAt
 	) {
-		public static Response from(Cart cart) {
+		public static Response from(Cart cart, long fallbackMapId) {
 			Zone currentZone = cart.getCurrentZone();
 			return new Response(
 				cart.getId(),
 				cart.getName(),
 				Status.from(cart),
 				cart.getConnectionStatus() == CartConnectionStatus.ONLINE,
-				currentZone == null ? null : currentZone.getMap().getId(),
+				currentZone == null ? fallbackMapId : currentZone.getMap().getId(),
 				currentZone == null ? null : currentZone.getId(),
 				currentZone == null ? null : currentZone.getName(),
 				Position.from(cart.getPositionX(), cart.getPositionY()),

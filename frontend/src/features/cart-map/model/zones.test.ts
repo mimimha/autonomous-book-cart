@@ -14,15 +14,13 @@ import {
 
 describe('zoneIndexOfBookshelf', () => {
   it('책장 번호를 평면도 배치대로 담당 구역에 매핑한다', () => {
-    // 평면도는 좌→우로 KDC가 내려간다 (Z3 앞 800 / Z2 앞 200·100 / Z1 앞 000)
+    // 평면도의 서가 면은 둘 (Z1 앞 200 종교 / Z2 앞 800 문학)
     expect(zoneIndexOfBookshelf('000')).toBe(0); // Z1
-    expect(zoneIndexOfBookshelf('100')).toBe(1); // Z2
-    expect(zoneIndexOfBookshelf('200')).toBe(1); // Z2
-    expect(zoneIndexOfBookshelf('300')).toBe(1); // Z2
-    expect(zoneIndexOfBookshelf('400')).toBe(1); // Z2
-    expect(zoneIndexOfBookshelf('500')).toBe(2); // Z3
-    expect(zoneIndexOfBookshelf('800')).toBe(2); // Z3
-    expect(zoneIndexOfBookshelf('900')).toBe(2); // Z3
+    expect(zoneIndexOfBookshelf('200')).toBe(0); // Z1 (종교 서가)
+    expect(zoneIndexOfBookshelf('400')).toBe(0); // Z1
+    expect(zoneIndexOfBookshelf('500')).toBe(1); // Z2
+    expect(zoneIndexOfBookshelf('800')).toBe(1); // Z2 (문학 서가)
+    expect(zoneIndexOfBookshelf('900')).toBe(1); // Z2
   });
 
   it('목록에 없는 책장 번호는 null을 반환한다', () => {
@@ -72,10 +70,21 @@ describe('평면도 좌표', () => {
     });
   });
 
-  it('통로와 대기 지점은 구역 밖(구역 위쪽 여백)에 있다', () => {
-    const topmostZone = Math.min(...ZONE_RECTS.map((rect) => rect.top));
-    expect(CORRIDOR_Y).toBeLessThan(topmostZone);
-    expect(START_POSITION.y).toBeLessThan(topmostZone);
+  it('통로 높이는 서가 블록을 비켜간다 — 구역 간 이동이 서가를 관통하지 않게', () => {
+    MAP_LANDMARKS.forEach(({ name, rect }) => {
+      const hitsShelf = CORRIDOR_Y >= rect.top && CORRIDOR_Y <= rect.top + rect.height;
+      expect(hitsShelf, `CORRIDOR_Y가 ${name} 높이와 겹칩니다`).toBe(false);
+    });
+  });
+
+  it('대기 지점은 구역·서가 어디에도 속하지 않는다', () => {
+    const inside = (rect: (typeof ZONE_RECTS)[number]) =>
+      START_POSITION.x >= rect.left &&
+      START_POSITION.x <= rect.left + rect.width &&
+      START_POSITION.y >= rect.top &&
+      START_POSITION.y <= rect.top + rect.height;
+    ZONE_RECTS.forEach((rect) => expect(inside(rect)).toBe(false));
+    MAP_LANDMARKS.forEach(({ rect }) => expect(inside(rect)).toBe(false));
   });
 });
 
@@ -87,8 +96,8 @@ describe('MAP_LANDMARKS', () => {
     point.y <= rect.top + rect.height;
 
   /**
-   * 정차점은 장애물(서가·테이블) 밖의 바닥이어야 한다 — 장애물 위면 실물 카트가 서지 못하고
-   * Nav2가 goal을 거부한다. 자유 좌표 이동이라 구역 밖 흰 바닥은 허용된다(사서 테이블 정차점).
+   * 정차점은 장애물(서가) 밖의 바닥이어야 한다 — 장애물 위면 실물 카트가 서지 못하고
+   * Nav2가 goal을 거부한다. 자유 좌표 이동이라 구역 밖 빈 바닥도 허용된다.
    * 좌표를 옮기다 장애물 위로 올라가면 여기서 잡는다.
    */
   it('정차점이 그림 안이고 어떤 장애물 위도 아니다', () => {

@@ -27,8 +27,6 @@ public class CartPositionTelemetryService {
 	private static final ZoneId DATABASE_ZONE = ZoneId.of("Asia/Seoul");
 	private static final String POSITION_EVENT_TYPE = "CART_POSITION_UPDATE";
 	private static final String UNIT_METERS = "meters";
-	// EM 하드웨어 제작 중이라 yaw 미수신 — EM이 송신을 시작하면 PositionSample에 편입할 것
-	private static final BigDecimal TEMPORARY_YAW = BigDecimal.ZERO;
 
 	private final CartRepository cartRepository;
 	private final RecentPositionBuffer positionBuffer;
@@ -78,6 +76,8 @@ public class CartPositionTelemetryService {
 
 		BigDecimal x = position.x();
 		BigDecimal y = position.y();
+		// EM이 yaw(라디안, SLAM 기준 CCW+)를 실기 발행 중 (2026-08-09 확정) — 없으면 0
+		BigDecimal yaw = position.yaw() == null ? BigDecimal.ZERO : position.yaw();
 		Long knownMapId = null;
 		if (UNIT_METERS.equalsIgnoreCase(positionUnit)) {
 			LibraryMap map = mapRepository.findById(mapId)
@@ -86,6 +86,8 @@ public class CartPositionTelemetryService {
 				coordinateConverter.toImagePixels(x, y, map);
 			x = converted.x();
 			y = converted.y();
+			// 방향도 위치와 같은 변환을 거쳐야 화면 마커가 실제 진행 방향을 가리킨다
+			yaw = coordinateConverter.toImageYaw(yaw, map);
 			knownMapId = map.getId();
 		}
 
@@ -107,14 +109,18 @@ public class CartPositionTelemetryService {
 		connectionService.markAlive(cart, measuredAt);
 		cart.updatePosition(x, y, currentZone, measuredAt);
 
+		// 좌표를 어느 지도 기준으로 읽었는지 항상 알린다. 마지막 폴백이 설정값(mqtt.map-id)인
+		// 이유: 이 값이 null이면 FE가 지도 메타(MAP-01)를 조회할 키가 없어 **지도 자체를
+		// 못 그린다**. 카트가 구역 밖(통로·빈 바닥)에 있는 것은 정상 상태이므로,
+		// 구역을 모른다고 화면이 "불러오는 중"에 갇히면 안 된다.
 		Long eventMapId = knownMapId != null
 			? knownMapId
-			: (currentZone == null ? null : currentZone.getMap().getId());
+			: (currentZone == null ? mapId : currentZone.getMap().getId());
 		eventPublisher.publish(position.cartId(), POSITION_EVENT_TYPE, new PositionEventPayload(
 			eventMapId,
 			x,
 			y,
-			TEMPORARY_YAW,
+			yaw,
 			true
 		));
 
@@ -147,7 +153,8 @@ public class CartPositionTelemetryService {
 		return !previous.getId().equals(current.getId());
 	}
 
-	// WS-FE-01 CART_POSITION_UPDATE 페이로드 (x·y는 지도 이미지 픽셀, mapId는 구역 미확정 시 null)
+	// WS-FE-01 CART_POSITION_UPDATE 페이로드 (x·y는 지도 이미지 픽셀, yaw는 이미지 기준 라디안,
+	// mapId는 구역 미확정 시 null)
 	private record PositionEventPayload(
 		Long mapId,
 		BigDecimal x,
