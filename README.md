@@ -7,21 +7,18 @@
 **Person Re-Identification(Re-ID)** 으로 사서를 졸졸 따라다니며, 웹 화면에서
 **정리 진행률과 카트 위치를 실시간으로** 보여줍니다.
 
-배포 주소: http://i15c101.p.ssafy.io
+> **배포 안내:** 프로젝트 배포 서버가 종료되어 현재 웹 서비스에는 접속할 수 없습니다.
 
 ---
 
 ## 목차
 
-1. [주요 기능](#주요-기능)
-2. [시스템 아키텍처](#시스템-아키텍처)
-3. [AI 파이프라인](#ai-파이프라인)
-4. [기술 스택](#기술-스택)
-5. [저장소 구조](#저장소-구조)
-6. [실행 방법](#실행-방법)
-7. [문서](#문서)
-8. [팀원](#팀원)
-9. [기여 규칙](#기여-규칙)
+| 서비스 소개 | 기술 구성 | 프로젝트 정보 |
+|:---|:---|:---|
+| [주요 기능](#주요-기능) | [시스템 아키텍처](#시스템-아키텍처) | [저장소 구조](#저장소-구조) |
+| [하드웨어](#하드웨어) | [AI 파이프라인](#ai-파이프라인) | [실행 방법](#실행-방법) |
+| [서비스 화면](#서비스-화면) | [기술 스택](#기술-스택) | [문서](#문서) |
+|  |  | [팀원](#팀원) · [기여 규칙](#기여-규칙) · [라이선스](#라이선스) |
 
 ---
 
@@ -47,6 +44,42 @@
 - **지도**: 평면도 위 카트 실시간 위치·구역 판정, 지도 클릭으로 목적지 지정(자유 좌표 이동)
 - **카트 제어**: 호출·이동 취소·추종 시작/일시정지/종료, 카트 연결 상태(하트비트) 표시
 - **실시간 영상**: 카트 카메라 영상 스트리밍(WebSocket 바이너리 JPEG) + AI 탐지 박스 오버레이
+
+## 하드웨어
+
+알루미늄 프로파일 프레임에 12개의 도서 슬롯, 상태 LED, RGB 카메라, LiDAR와 주행 제어 장치를 결합했습니다.
+
+![쫄래쫄래 자율주행 북카트 전체 모습](docs/hardware/전체.jpg)
+
+| 정면 | 옆면 | 후면 |
+|:---:|:---:|:---:|
+| ![쫄래쫄래 북카트 정면](docs/hardware/정면.jpg) | ![쫄래쫄래 북카트 옆면](docs/hardware/옆면.jpg) | ![쫄래쫄래 북카트 후면](docs/hardware/후면.jpg) |
+
+## 서비스 화면
+
+사서는 웹에서 카트 상태와 도서 정리 현황을 확인하고, 지도 이동·사람 추종·슬롯 및 도서 검색 기능을 제어할 수 있습니다.
+
+### 홈 대시보드
+
+![카트 상태와 도서 정리 현황을 보여주는 홈 대시보드](docs/screenshots/HOME.png)
+
+### 지도·슬롯 관리
+
+| 실시간 지도 및 이동 제어 | 카트 슬롯 관리 |
+|:---:|:---:|
+| ![카트의 현재 위치와 이동 상태를 보여주는 도서관 지도](docs/screenshots/MAP.png) | ![슬롯별 도서와 RFID 인식 상태를 보여주는 슬롯 관리 화면](docs/screenshots/SLOT.png) |
+
+### 도서 검색
+
+![제목과 청구기호로 도서를 찾는 검색 화면](docs/screenshots/SEARCH.png)
+
+### 작업 안내
+
+| 구역 도착 안내 | 카트 적재 완료 안내 |
+|:---:|:---:|
+| ![목적 구역에 도착했을 때 정리할 도서를 안내하는 모달](docs/screenshots/ARRIVE.png) | ![카트 슬롯이 가득 찼을 때 적재 도서를 안내하는 모달](docs/screenshots/FULL.png) |
+
+---
 
 ## 시스템 아키텍처
 
@@ -84,6 +117,8 @@ RGB Camera → YOLOv10s(TensorRT) → ByteTrack → [최근접 자동 선택 →
 | FE (사서용 웹) | [frontend/](frontend/) | React 18 · TypeScript · Vite · TanStack Query · Zustand · Ant Design · MSW/orval · Playwright | [frontend/CLAUDE.md](frontend/CLAUDE.md) |
 | EM (카트 제어) | [embedded/](embedded/) | STM32 NUCLEO-F446RE(C·HAL) · Raspberry Pi(Python) · micro-ROS · SLAM/Nav2 · RFID | [embedded/CLAUDE.md](embedded/CLAUDE.md) |
 | Infra (배포) | [infra/](infra/) | AWS EC2 · Docker · nginx · Jenkins (main 브랜치 웹훅 자동 배포) | [Jenkinsfile](Jenkinsfile) |
+
+---
 
 ## 저장소 구조
 
@@ -131,11 +166,13 @@ ros2 launch person_follow_robot follow_robot_launch.py
 | [docs/MAINTENANCE.md](docs/MAINTENANCE.md) | 저장소 정리 정책 |
 | [exec/포팅매뉴얼.md](exec/포팅매뉴얼.md) | 빌드 · 배포 · 실행 · 외부 서비스 · DB 덤프 |
 
+---
+
 ## 팀원
 
-| 이름 | 파트 |
-|------|------|
-| 장민화 | FE |
+| 이름 | 파트 및 담당 업무 |
+|------|------------------|
+| 장민화 | FE — 실시간 지도·슬롯 관리·WebSocket 연동 |
 | 김선유 | BE · AI |
 | 박효진 | 임베디드 |
 | 백재영 | 임베디드 |
@@ -145,3 +182,9 @@ ros2 launch person_follow_robot follow_robot_launch.py
 
 `develop`에서 `파트/타입/이름` 브랜치 분기 → 커밋 메시지 `[type] subject` → MR은 develop 대상,
 **머지는 사람이** 합니다. 상세: [docs/GIT_CONVENTION.md](docs/GIT_CONVENTION.md)
+
+## 라이선스
+
+Copyright © 2026 쫄래쫄래 팀. All rights reserved.
+
+이 저장소는 프로젝트 결과물의 열람 및 평가 목적으로만 공개됩니다. 저작권자의 사전 허가 없이 코드·문서·이미지 등 저장소의 콘텐츠를 사용, 복제, 수정 또는 배포할 수 없습니다.

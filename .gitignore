@@ -39,6 +39,16 @@ data/
 dataset/
 output/
 
+# README documentation images
+!docs/screenshots/
+!docs/screenshots/*.png
+!docs/screenshots/*.jpg
+!docs/screenshots/*.jpeg
+!docs/hardware/
+!docs/hardware/*.png
+!docs/hardware/*.jpg
+!docs/hardware/*.jpeg
+
 # ========================================
 # 4. C++ & CMake (ROS 2 노드 빌드 시 발생)
 # ========================================
